@@ -257,6 +257,7 @@ function M.setup(cfg)
   config = cfg
   require('designate.sources.buffers').register(M)
   require('designate.sources.git').register(M)
+  require('designate.sources.github').register(M)
 end
 
 return M
