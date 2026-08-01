@@ -1,0 +1,261 @@
+-- Headless spec: nvim --headless -u NONE -l tests/harvest_spec.lua
+
+vim.opt.runtimepath:append(vim.fn.fnamemodify('.', ':p'))
+
+local designate = require('designate')
+designate.setup({ float = false })
+
+local session = require('designate.session')
+local harvest = require('designate.harvest')
+
+local passed, failed = 0, 0
+
+local function check(name, fn)
+  local ok, err = pcall(fn)
+  if ok then
+    passed = passed + 1
+    print('ok   - ' .. name)
+  else
+    failed = failed + 1
+    print('FAIL - ' .. name .. '\n       ' .. tostring(err))
+  end
+end
+
+local function eq(actual, expected, what)
+  if not vim.deep_equal(actual, expected) then
+    error(('%s: expected %s, got %s'):format(
+      what or 'value', vim.inspect(expected), vim.inspect(actual)), 2)
+  end
+end
+
+local function fixture(lines, path)
+  session.clear()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_win_set_buf(0, buf)
+  session.register_target(buf, { source = 'buffers', path = path or 'src/main.lua' })
+  return buf
+end
+
+--- Register a sink that records what it was handed and returns `result`.
+local function recording_sink(name, result)
+  local record = { calls = 0, entries = nil }
+  designate.register_sink(name, function(entries)
+    record.calls = record.calls + 1
+    record.entries = entries
+    return result
+  end)
+  return record
+end
+
+-- Entry schema ---------------------------------------------------------------
+
+check('entry carries critic.nvim-compatible fields, 1-indexed', function()
+  local buf = fixture({ 'local x = 1', 'return x' })
+  session.add(buf, { 1, 7, 1, 8 }, 'comment', { body = 'why return this?' })
+
+  local e = harvest.entries()[1]
+  eq(e.file, 'src/main.lua', 'file')
+  eq(e.lnum, 2, 'lnum')
+  eq(e.col, 8, 'col')
+  eq(e.end_lnum, 2, 'end_lnum')
+  eq(e.end_col, 9, 'end_col')
+  eq(e.kind, 'comment', 'kind')
+  eq(e.text, 'why return this?', 'text')
+  eq(e.context, 'return x', 'context')
+  eq(e.source, 'buffers', 'source')
+end)
+
+check('text is built per kind, matching critic.nvim semantics', function()
+  local buf = fixture({ 'return a + b' })
+  session.add(buf, { 0, 7, 0, 12 }, 'substitute', { replacement = 'a - b', body = 'wrong sign' })
+  session.add(buf, { 0, 0, 0, 6 }, 'delete', { body = 'unreachable' })
+  session.add(buf, { 0, 0, 0, 0 }, 'insert', { replacement = 'guard()' })
+  session.add(buf, { 0, 7, 0, 8 }, 'highlight', {})
+
+  local by_kind = {}
+  for _, e in ipairs(harvest.entries()) do
+    by_kind[e.kind] = e
+  end
+  eq(by_kind.substitute.text, 'a + b ~> a - b', 'substitute text')
+  eq(by_kind.delete.text, 'return', 'delete text is the doomed selection')
+  eq(by_kind.insert.text, 'guard()', 'insert text is the proposal')
+  eq(by_kind.highlight.text, 'a', 'highlight falls back to the selection')
+end)
+
+check('entries expose body and replacement as structured fields', function()
+  local buf = fixture({ 'return a + b' })
+  session.add(buf, { 0, 7, 0, 12 }, 'substitute', { replacement = 'a - b', body = 'wrong sign' })
+  local e = harvest.entries()[1]
+  eq(e.body, 'wrong sign', 'body')
+  eq(e.replacement, 'a - b', 'replacement')
+  eq(e.selection, 'a + b', 'selection')
+end)
+
+check('entries carry the target source and meta', function()
+  local buf = fixture({ 'x' })
+  session.register_target(buf, {
+    source = 'git',
+    path = 'lib/a.lua',
+    meta = { rev = 'HEAD~2' },
+  })
+  session.add(buf, { 0, 0, 0, 1 }, 'comment', { body = 'note' })
+  local e = harvest.entries()[1]
+  eq(e.source, 'git', 'source')
+  eq(e.meta, { rev = 'HEAD~2' }, 'meta')
+  eq(e.file, 'lib/a.lua', 'file from target')
+end)
+
+check('positions are read live, so entries reflect edits since annotating', function()
+  local buf = fixture({ 'one', 'two', 'three' })
+  session.add(buf, { 2, 0, 2, 5 }, 'comment', { body = 'on three' })
+  vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'new' })
+  eq(harvest.entries()[1].lnum, 4, 'lnum after inserting a line above')
+end)
+
+-- Transaction ----------------------------------------------------------------
+
+check('a truthy sink consumes the annotations', function()
+  local buf = fixture({ 'x' })
+  session.add(buf, { 0, 0, 0, 1 }, 'comment', { body = 'a' })
+  local rec = recording_sink('accepting', true)
+  eq(designate.harvest({ sink = 'accepting' }), true, 'harvest reports success')
+  eq(rec.calls, 1, 'sink called exactly once')
+  eq(session.count(), 0, 'session cleared')
+end)
+
+check('a falsy sink leaves the session untouched', function()
+  local buf = fixture({ 'x' })
+  session.add(buf, { 0, 0, 0, 1 }, 'comment', { body = 'a' })
+  local rec = recording_sink('declining', false)
+  eq(designate.harvest({ sink = 'declining' }), false, 'harvest reports failure')
+  eq(rec.calls, 1, 'sink called once')
+  eq(session.count(), 1, 'annotation survives')
+end)
+
+check('an erroring sink leaves the session untouched', function()
+  local buf = fixture({ 'x' })
+  session.add(buf, { 0, 0, 0, 1 }, 'comment', { body = 'a' })
+  designate.register_sink('exploding', function()
+    error('boom')
+  end)
+  eq(designate.harvest({ sink = 'exploding' }), false, 'harvest reports failure')
+  eq(session.count(), 1, 'annotation survives')
+end)
+
+check('an unknown sink consumes nothing', function()
+  local buf = fixture({ 'x' })
+  session.add(buf, { 0, 0, 0, 1 }, 'comment', { body = 'a' })
+  eq(designate.harvest({ sink = 'nope' }), false, 'harvest reports failure')
+  eq(session.count(), 1, 'annotation survives')
+end)
+
+check('harvesting with nothing to harvest is a no-op', function()
+  session.clear()
+  local rec = recording_sink('unused', true)
+  eq(designate.harvest({ sink = 'unused' }), false, 'harvest reports failure')
+  eq(rec.calls, 0, 'sink not called')
+end)
+
+check('the sink is handed entries aggregated across buffers, in order', function()
+  local b1 = fixture({ 'alpha' }, 'a.lua')
+  local b2 = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(b2, 0, -1, false, { 'beta' })
+  session.register_target(b2, { source = 'buffers', path = 'b.lua' })
+  session.add(b2, { 0, 0, 0, 4 }, 'comment', { body = 'in b' })
+  session.add(b1, { 0, 0, 0, 5 }, 'comment', { body = 'in a' })
+
+  local rec = recording_sink('aggregating', true)
+  designate.harvest({ sink = 'aggregating' })
+  eq(#rec.entries, 2, 'entry count')
+  eq({ rec.entries[1].file, rec.entries[2].file }, { 'a.lua', 'b.lua' }, 'grouped by buffer')
+end)
+
+-- Scoping --------------------------------------------------------------------
+
+check('current-buffer harvest ignores other buffers', function()
+  local b1 = fixture({ 'alpha' }, 'a.lua')
+  local b2 = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(b2, 0, -1, false, { 'beta' })
+  session.register_target(b2, { source = 'buffers', path = 'b.lua' })
+  session.add(b1, { 0, 0, 0, 5 }, 'comment', { body = 'in a' })
+  session.add(b2, { 0, 0, 0, 4 }, 'comment', { body = 'in b' })
+
+  vim.api.nvim_win_set_buf(0, b1)
+  local rec = recording_sink('scoped', true)
+  designate.harvest({ sink = 'scoped', current = true })
+  eq(#rec.entries, 1, 'only the current buffer')
+  eq(rec.entries[1].file, 'a.lua', 'file')
+  eq(session.count(), 1, 'the other buffer keeps its annotation')
+end)
+
+check('a line range selects only annotations starting inside it', function()
+  local buf = fixture({ 'one', 'two', 'three', 'four' })
+  session.add(buf, { 0, 0, 0, 3 }, 'comment', { body = 'first' })
+  session.add(buf, { 2, 0, 2, 5 }, 'comment', { body = 'third' })
+
+  local rec = recording_sink('ranged', true)
+  designate.harvest({ sink = 'ranged', range = { 2, 4 } })
+  eq(#rec.entries, 1, 'only annotations inside the range')
+  eq(rec.entries[1].text, 'third', 'the right one')
+  eq(session.count(), 1, 'the out-of-range annotation survives')
+end)
+
+-- Clipboard sink -------------------------------------------------------------
+
+check('clipboard sink groups annotations under one header per location', function()
+  local buf = fixture({ 'return a + b' }, 'src/math.lua')
+  session.add(buf, { 0, 0, 0, 6 }, 'comment', { body = 'first note' })
+  session.add(buf, { 0, 0, 0, 6 }, 'comment', { body = 'second note' })
+  session.add(buf, { 0, 7, 0, 12 }, 'substitute', { replacement = 'a - b', body = 'wrong sign' })
+
+  designate.harvest({ sink = 'clipboard' })
+  eq(vim.fn.getreg('+'), table.concat({
+    'src/math.lua:1',
+    '  [comment] first note',
+    '  [comment] second note',
+    '  [substitute] a + b ~> a - b — wrong sign',
+    '',
+  }, '\n'), 'clipboard contents')
+end)
+
+check('clipboard sink flattens multi-line bodies onto one line', function()
+  local buf = fixture({ 'x' }, 'a.lua')
+  session.add(buf, { 0, 0, 0, 1 }, 'comment', { body = 'first\n  second' })
+  designate.harvest({ sink = 'clipboard' })
+  eq(vim.fn.getreg('+'), 'a.lua:1\n  [comment] first second\n', 'clipboard contents')
+end)
+
+-- Registry -------------------------------------------------------------------
+
+check('sink_names lists registered sinks, sorted, including clipboard', function()
+  designate.register_sink('zzz', function() return true end)
+  local names = designate.sink_names()
+  eq(vim.tbl_contains(names, 'clipboard'), true, 'clipboard present')
+  eq(vim.tbl_contains(names, 'zzz'), true, 'custom sink present')
+  local sorted = vim.deepcopy(names)
+  table.sort(sorted)
+  eq(names, sorted, 'sorted')
+end)
+
+check('register_sink rejects a bad name or a non-function', function()
+  eq(pcall(designate.register_sink, '', function() end), false, 'empty name rejected')
+  eq(pcall(designate.register_sink, 'x', 'not a function'), false, 'non-function rejected')
+end)
+
+-- The core promise -----------------------------------------------------------
+
+check('harvest never modifies the annotated buffer', function()
+  local original = { 'local function add(a, b)', '  return a + b', 'end' }
+  local buf = fixture(vim.deepcopy(original), 'src/add.lua')
+  session.add(buf, { 1, 9, 1, 14 }, 'substitute', { replacement = 'a - b', body = 'sign' })
+  session.add(buf, { 0, 15, 0, 18 }, 'delete', { body = 'dead code' })
+  designate.harvest({ sink = 'clipboard' })
+  eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), original, 'buffer text')
+end)
+
+print(('\n%d passed, %d failed'):format(passed, failed))
+if failed > 0 then
+  vim.cmd('cquit 1')
+end
+vim.cmd('qall!')

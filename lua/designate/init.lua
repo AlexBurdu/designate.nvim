@@ -7,6 +7,7 @@ local session = require('designate.session')
 local render = require('designate.render')
 local annotate = require('designate.annotate')
 local panel = require('designate.panel')
+local harvest = require('designate.harvest')
 
 local M = {}
 
@@ -22,6 +23,13 @@ local defaults = {
     edit = 'e',
     remove = 'x',
     panel = 'l',
+    harvest = 'y',
+  },
+
+  harvest = {
+    default_sink = 'clipboard',
+    -- nil derives `{prefix}{keys.harvest}`; false disables the mapping.
+    keymap = nil,
   },
 
   panel = {
@@ -71,6 +79,8 @@ function M.setup(opts)
     desc = 'Toggle the designate annotation panel',
   })
 
+  harvest.register(M.config)
+
   vim.api.nvim_create_user_command('DesignateClear', function()
     local n = session.count()
     session.clear()
@@ -85,6 +95,28 @@ M.session = session
 --- Every annotation in the session, grouped by buffer and ordered by position.
 function M.annotations()
   return session.all()
+end
+
+--- Register a harvest sink: `function(entries) -> boolean`. A truthy return
+--- confirms consumption and clears the harvested annotations; a falsy return or
+--- an error leaves the session untouched.
+function M.register_sink(name, fn)
+  harvest.register_sink(name, fn)
+end
+
+--- Names of every registered sink.
+function M.sink_names()
+  return harvest.sink_names()
+end
+
+--- Run a harvest programmatically. See `:DesignateHarvest`.
+function M.harvest(opts)
+  return harvest.run(opts, M.config)
+end
+
+--- Build harvest entries without invoking a sink.
+function M.entries(opts)
+  return harvest.entries(opts)
 end
 
 return M
