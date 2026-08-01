@@ -127,6 +127,30 @@ check('an empty session leaves no journal behind', function()
   eq(vim.fn.filereadable(recovery.path()), 0, 'journal gone with the last annotation')
 end)
 
+check('an annotation whose buffer was wiped does not stop the journal', function()
+  reset()
+  local kept = open(write_file({ 'local keep = 1' }))
+  session.add(kept, { 0, 0, 0, 14 }, 'comment', { body = 'still here' })
+
+  local doomed = open(write_file({ 'local gone = 1' }))
+  session.add(doomed, { 0, 0, 0, 14 }, 'comment', { body = 'buffer will be wiped' })
+  vim.cmd('bwipeout! ' .. doomed)
+
+  flush()
+  local data = recovery.read()
+  eq(data ~= nil, true, 'journal still written')
+  eq(#data.entries, 1, 'the surviving annotation is journalled')
+  eq(data.entries[1].body, 'still here', 'the right one')
+end)
+
+check('the journal is readable only by its owner', function()
+  reset()
+  local buf = open(write_file({ 'local secret = 1' }))
+  session.add(buf, { 0, 0, 0, 16 }, 'comment', { body = 'quotes the code under review' })
+  flush()
+  eq(vim.fn.getfperm(recovery.path()), 'rw-------', 'journal permissions')
+end)
+
 check('scratch buffers with no reproducible origin are not journalled', function()
   reset()
   local buf = vim.api.nvim_create_buf(false, true)
@@ -276,6 +300,49 @@ check('a moved annotation says so, and stops saying so once accepted', function(
   -- Looking at it in place and editing it is the user accepting the re-anchor.
   session.acknowledge(a.id)
   eq(a.status, nil, 'flag cleared')
+end)
+
+check('code that shifted sideways is flagged and its column re-found', function()
+  reset()
+  local path = write_file({ 'local b = 2' })
+  local buf = open(path)
+  session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'rename b' })
+  flush()
+  stash()
+
+  -- Same line, re-indented: the saved column no longer points at the code.
+  vim.cmd('bwipeout! ' .. buf)
+  vim.fn.writefile({ '    local b = 2' }, path)
+  restore()
+
+  local a = annotations()[1]
+  eq(a.status, 'moved', 'flagged rather than silently accepted')
+  eq({ session.position(a) }, { 0, 4, 0, 15 }, 'column re-found')
+end)
+
+check('a restore into a live session only reports what it restored', function()
+  reset()
+  local path = write_file({ 'local a = 1' })
+  local buf = open(path)
+  session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'journalled' })
+  flush()
+  stash()
+
+  -- An annotation made after the crash, before the restore is accepted.
+  local live = open(write_file({ 'local other = 1' }))
+  session.add(live, { 0, 0, 0, 15 }, 'comment', { body = 'made just now' })
+
+  local got
+  recovery.restore(function(restored)
+    got = restored
+  end)
+  vim.wait(2000, function()
+    return got ~= nil
+  end)
+
+  eq(#got, 1, 'only the journalled annotation is reported')
+  eq(got[1].body, 'journalled', 'the right one')
+  eq(session.count(), 2, 'the live annotation survived alongside it')
 end)
 
 check('acknowledging never clears an orphan flag', function()

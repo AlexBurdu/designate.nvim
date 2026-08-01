@@ -38,6 +38,13 @@ end
 
 --- How to find this buffer's content again after a restart.
 local function descriptor(buf)
+  -- An annotation outlives the buffer it was anchored in, and querying a wiped
+  -- buffer raises — which would abort the whole snapshot and quietly stop
+  -- journalling every other annotation in the session.
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+
   local target = session.target(buf)
 
   local name = vim.api.nvim_buf_get_name(buf)
@@ -113,6 +120,8 @@ function M.write()
   end
   vim.fn.mkdir(dir(), 'p')
   vim.fn.writefile({ vim.json.encode(data) }, M.path())
+  -- The journal quotes the code under review; keep it to the owner.
+  pcall(vim.fn.setfperm, M.path(), 'rw-------')
 end
 
 function M.discard()
@@ -121,8 +130,12 @@ function M.discard()
   end
 end
 
+local function enabled()
+  return config ~= nil and config.recovery.enabled
+end
+
 local function schedule_write()
-  if restoring or not config.recovery.enabled then
+  if restoring or not enabled() then
     return
   end
   if timer then
@@ -149,7 +162,7 @@ function M.flush()
     timer:close()
     timer = nil
   end
-  if config.recovery.enabled then
+  if enabled() then
     pcall(M.write)
   end
 end
@@ -201,12 +214,15 @@ local function reanchor(buf, entry)
     return saved, nil
   end
 
-  -- Widen outwards from the saved line so the nearest match wins.
-  for offset = 0, config.recovery.search_window do
+  -- Widen outwards from the saved line so the nearest match wins. Reaching this
+  -- loop at all means the exact check above failed, so every hit here is a
+  -- move — including one on the saved line, which has shifted sideways.
+  local window = (config and config.recovery.search_window) or 40
+  for offset = 0, window do
     for _, row in ipairs(offset == 0 and { saved } or { saved - offset, saved + offset }) do
       local line = line_at(row)
       if line and line:find(text, 1, true) then
-        return row, offset == 0 and nil or 'moved'
+        return row, 'moved'
       end
     end
   end
@@ -239,14 +255,20 @@ local function restore_entry(buf, entry)
     erow = math.min(math.max(erow, row), vim.api.nvim_buf_line_count(buf) - 1)
     local end_line = vim.api.nvim_buf_get_lines(buf, erow, erow + 1, false)[1] or ''
     local ecol = math.min(entry.ecol or #end_line, #end_line)
-    if erow == row and ecol < scol then
-      ecol = math.min(scol + #text, #line)
+    if erow == row then
+      -- A single-line range ends on the line whose start just shifted, so the
+      -- end must travel with it — re-indented code otherwise loses its tail.
+      ecol = (entry.ecol or #end_line) + (scol - (entry.scol or 0))
+      ecol = math.min(math.max(ecol, scol), #end_line)
+      if ecol < scol then
+        ecol = math.min(scol + #text, #line)
+      end
     end
 
     range = { row, scol, erow, ecol }
   end
 
-  session.restore(buf, range, entry.kind, {
+  return session.restore(buf, range, entry.kind, {
     body = entry.body,
     replacement = entry.replacement,
     anchor_text = entry.anchor_text,
@@ -307,11 +329,11 @@ local function restore_entries(entries, done)
 
   local pending = #order
   if pending == 0 then
-    done(0)
+    done({})
     return
   end
 
-  local restored = 0
+  local restored = {}
   local function finish()
     pending = pending - 1
     if pending == 0 then
@@ -327,8 +349,7 @@ local function restore_entries(entries, done)
       local buf = vim.fn.bufadd(d.path)
       vim.fn.bufload(buf)
       for _, entry in ipairs(group.entries) do
-        restore_entry(buf, entry)
-        restored = restored + 1
+        table.insert(restored, restore_entry(buf, entry))
       end
       finish()
     elseif d.kind == 'source' then
@@ -355,8 +376,7 @@ local function restore_entries(entries, done)
                 d.side and { side = d.side } or {}),
             })
             for _, entry in ipairs(group.entries) do
-              restore_entry(buf, entry)
-              restored = restored + 1
+              table.insert(restored, restore_entry(buf, entry))
             end
             finish()
           end)
@@ -369,11 +389,12 @@ local function restore_entries(entries, done)
 end
 
 --- Restore the journal, reporting how many annotations came back and how many
---- could not be reattached to their original code.
+--- could not be reattached to their original code. `cb` receives the list of
+--- restored annotations, each carrying its `moved` / `orphaned` status.
 function M.restore(cb)
   local data = M.read()
   if not data then
-    if cb then cb(0) end
+    if cb then cb({}) end
     return
   end
 
@@ -381,8 +402,10 @@ function M.restore(cb)
   restore_entries(data.entries, function(restored)
     restoring = false
 
+    -- Counted over what this restore produced, not over the whole session: a
+    -- restore into a live session must not report its existing annotations.
     local moved, orphaned = 0, 0
-    for _, a in ipairs(session.all()) do
+    for _, a in ipairs(restored) do
       if a.status == 'moved' then
         moved = moved + 1
       elseif a.status == 'orphaned' then
@@ -390,7 +413,7 @@ function M.restore(cb)
       end
     end
 
-    local msg = ('restored %d annotation(s)'):format(restored)
+    local msg = ('restored %d annotation(s)'):format(#restored)
     if moved > 0 then
       msg = msg .. (', %d moved'):format(moved)
     end
@@ -400,9 +423,9 @@ function M.restore(cb)
     vim.notify('[designate] ' .. msg,
       orphaned > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
 
-    -- The journal is rewritten from the restored session, so a second crash is
-    -- still covered; the stale copy is not kept around.
-    M.write()
+    -- Rewritten from the restored session, so a second crash is still covered
+    -- and the stale copy does not linger.
+    M.flush()
     if cb then cb(restored) end
   end)
 end
