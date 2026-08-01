@@ -6,6 +6,7 @@
 local session = require('designate.session')
 local render = require('designate.render')
 local annotate = require('designate.annotate')
+local panel = require('designate.panel')
 
 local M = {}
 
@@ -20,6 +21,14 @@ local defaults = {
     substitute = 's',
     edit = 'e',
     remove = 'x',
+    panel = 'l',
+  },
+
+  panel = {
+    width = 44,
+    position = 'right', -- 'right' | 'left'
+    -- Move the cursor into the panel when it opens.
+    focus = false,
   },
 
   -- Rendering
@@ -44,10 +53,17 @@ function M.setup(opts)
   M.config = vim.tbl_deep_extend('force', vim.deepcopy(defaults), opts or {})
 
   render.setup(M.config)
+  panel.setup(M.config)
 
   if M.config.prefix then
     annotate.register_keymaps(M.config)
+    vim.keymap.set('n', M.config.prefix .. M.config.keys.panel, panel.toggle,
+      { desc = 'Designate: toggle panel' })
   end
+
+  vim.api.nvim_create_user_command('DesignatePanel', panel.toggle, {
+    desc = 'Toggle the designate annotation panel',
+  })
 
   vim.api.nvim_create_user_command('DesignateClear', function()
     local n = session.count()

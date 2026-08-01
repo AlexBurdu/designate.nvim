@@ -1,0 +1,208 @@
+-- Headless spec: nvim --headless -u NONE -l tests/panel_spec.lua
+
+vim.opt.runtimepath:append(vim.fn.fnamemodify('.', ':p'))
+
+require('designate').setup({ float = false })
+
+local session = require('designate.session')
+local panel = require('designate.panel')
+
+local passed, failed = 0, 0
+
+local function check(name, fn)
+  local ok, err = pcall(fn)
+  if ok then
+    passed = passed + 1
+    print('ok   - ' .. name)
+  else
+    failed = failed + 1
+    print('FAIL - ' .. name .. '\n       ' .. tostring(err))
+  end
+end
+
+local function eq(actual, expected, what)
+  if not vim.deep_equal(actual, expected) then
+    error(('%s: expected %s, got %s'):format(
+      what or 'value', vim.inspect(expected), vim.inspect(actual)), 2)
+  end
+end
+
+local function contains(lines, needle, what)
+  for _, l in ipairs(lines) do
+    if l:find(needle, 1, true) then
+      return
+    end
+  end
+  error(('%s: no line containing %q in %s'):format(
+    what or 'lines', needle, vim.inspect(lines)), 2)
+end
+
+local function panel_lines()
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_get_name(buf):match('designate://panel$') then
+      return vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    end
+  end
+  error('panel buffer not found', 2)
+end
+
+--- Re-render synchronously: the panel coalesces session changes via
+--- vim.schedule, which does not run on its own in a headless -l script.
+local function settle()
+  vim.wait(50, function() return false end)
+  panel.refresh()
+end
+
+local function fixture(lines)
+  session.clear()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_win_set_buf(0, buf)
+  return buf
+end
+
+check('panel opens, reports empty, and closes', function()
+  session.clear()
+  panel.open()
+  eq(panel.is_open(), true, 'is_open after open')
+  settle()
+  contains(panel_lines(), 'No annotations', 'empty panel')
+  panel.close()
+  eq(panel.is_open(), false, 'is_open after close')
+end)
+
+check('toggle opens then closes', function()
+  panel.toggle()
+  eq(panel.is_open(), true, 'open after first toggle')
+  panel.toggle()
+  eq(panel.is_open(), false, 'closed after second toggle')
+end)
+
+check('panel lists annotations under a file heading, ordered by position', function()
+  local buf = fixture({ 'local function add(a, b)', '  return a + b', 'end' })
+  session.add(buf, { 1, 9, 1, 14 }, 'substitute', { replacement = 'a - b', body = 'wrong sign' })
+  session.add(buf, { 0, 15, 0, 18 }, 'comment', { body = 'name it sum' })
+
+  panel.open()
+  settle()
+  local lines = panel_lines()
+
+  -- Heading, then the line-1 comment, then the line-2 substitution.
+  local body = vim.tbl_filter(function(l) return l ~= '' end, lines)
+  eq(body[1]:match('^%S') ~= nil, true, 'first line is a heading, not indented')
+  contains({ body[2] }, 'name it sum', 'first annotation row')
+  contains({ body[2] }, '1', 'first annotation line number')
+  contains({ body[3] }, 'a - b — wrong sign', 'second annotation row')
+  panel.close()
+end)
+
+check('panel refreshes when the session changes', function()
+  local buf = fixture({ 'x = 1' })
+  panel.open()
+  settle()
+  contains(panel_lines(), 'No annotations', 'panel starts empty')
+
+  local a = session.add(buf, { 0, 0, 0, 1 }, 'comment', { body = 'added later' })
+  settle()
+  contains(panel_lines(), 'added later', 'panel after add')
+
+  session.update(a.id, { body = 'edited' })
+  settle()
+  contains(panel_lines(), 'edited', 'panel after update')
+
+  session.remove(a.id)
+  settle()
+  contains(panel_lines(), 'No annotations', 'panel after remove')
+  panel.close()
+end)
+
+check('panel line numbers track the code as the buffer is edited', function()
+  local buf = fixture({ 'one', 'two', 'three' })
+  session.add(buf, { 2, 0, 2, 5 }, 'comment', { body = 'on three' })
+  panel.open()
+  settle()
+  contains(panel_lines(), '   3', 'line number before edit')
+
+  vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'new', 'lines' })
+  settle()
+  contains(panel_lines(), '   5', 'line number after inserting above')
+  panel.close()
+end)
+
+check('an annotation with no text falls back to its kind', function()
+  local buf = fixture({ 'abc' })
+  session.add(buf, { 0, 0, 0, 3 }, 'highlight', {})
+  panel.open()
+  settle()
+  contains(panel_lines(), '(highlight)', 'kind fallback')
+  panel.close()
+end)
+
+check('<CR> jumps to the annotated position', function()
+  local buf = fixture({ 'one', 'two', 'three' })
+  session.add(buf, { 2, 2, 2, 5 }, 'comment', { body = 'jump here' })
+  panel.open()
+  settle()
+
+  -- Put the panel cursor on the annotation row (line 2: heading is line 1).
+  local win
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)):match('designate://panel$') then
+      win = w
+    end
+  end
+  vim.api.nvim_set_current_win(win)
+  vim.api.nvim_win_set_cursor(win, { 2, 0 })
+  panel.jump(false)
+
+  eq(vim.api.nvim_get_current_buf(), buf, 'jumped to the annotated buffer')
+  eq(vim.api.nvim_win_get_cursor(0), { 3, 2 }, 'cursor at the annotation')
+  panel.close()
+end)
+
+check('removing from the panel drops the annotation from the session', function()
+  local buf = fixture({ 'one', 'two' })
+  session.add(buf, { 0, 0, 0, 3 }, 'comment', { body = 'doomed' })
+  panel.open()
+  settle()
+
+  local win
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)):match('designate://panel$') then
+      win = w
+    end
+  end
+  vim.api.nvim_set_current_win(win)
+  vim.api.nvim_win_set_cursor(win, { 2, 0 })
+  panel.remove_current()
+
+  eq(session.count(), 0, 'annotation removed')
+  settle()
+  contains(panel_lines(), 'No annotations', 'panel after removal')
+  panel.close()
+end)
+
+check('panel groups annotations from multiple buffers', function()
+  local b1 = fixture({ 'first buffer' })
+  local b2 = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(b2, 0, -1, false, { 'second buffer' })
+  session.register_target(b1, { source = 'buffers', path = 'alpha.lua' })
+  session.register_target(b2, { source = 'buffers', path = 'beta.lua' })
+  session.add(b1, { 0, 0, 0, 5 }, 'comment', { body = 'in alpha' })
+  session.add(b2, { 0, 0, 0, 6 }, 'comment', { body = 'in beta' })
+
+  panel.open()
+  settle()
+  local lines = panel_lines()
+  contains(lines, 'alpha.lua', 'alpha heading')
+  contains(lines, 'beta.lua', 'beta heading')
+  contains(lines, 'in alpha', 'alpha annotation')
+  contains(lines, 'in beta', 'beta annotation')
+  panel.close()
+end)
+
+print(('\n%d passed, %d failed'):format(passed, failed))
+if failed > 0 then
+  vim.cmd('cquit 1')
+end
+vim.cmd('qall!')
