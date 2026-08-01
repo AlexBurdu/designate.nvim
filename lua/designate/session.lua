@@ -1,0 +1,242 @@
+-- Session state: reviewable targets and extmark-anchored annotations.
+--
+-- The session lives only in memory and dies with the nvim process. Annotations
+-- are anchored to extmarks rather than line numbers so they follow the code as
+-- the buffer is edited; positions are read back out lazily, never cached.
+
+local M = {}
+
+-- Anchor namespace: position tracking only, never decorations. Rendering owns a
+-- separate namespace (render.lua) so it can be cleared and rebuilt wholesale
+-- without disturbing anchors.
+local ns = vim.api.nvim_create_namespace('designate.anchor')
+
+M.ns = ns
+
+M.KINDS = { 'comment', 'highlight', 'insert', 'delete', 'substitute' }
+
+local state = {
+  next_id = 1,
+  annotations = {}, -- id -> annotation
+  targets = {},     -- buf -> target
+}
+
+local subscribers = {}
+
+--- Subscribe to session mutations. `fn(buf)` runs after every change; `buf` is
+--- the affected buffer, or nil when the change is global (e.g. clear).
+function M.on_change(fn)
+  table.insert(subscribers, fn)
+end
+
+local function notify(buf)
+  for _, fn in ipairs(subscribers) do
+    pcall(fn, buf)
+  end
+end
+
+-- First line of the anchored range, capped. Recovery re-anchors by searching
+-- for this text near the saved line, so it is captured at creation time while
+-- the range is known to be correct.
+local function capture_anchor_text(buf, srow, scol, erow, ecol)
+  local ok, lines = pcall(vim.api.nvim_buf_get_text, buf, srow, scol, erow, ecol, {})
+  if not ok or not lines or #lines == 0 then
+    return ''
+  end
+  return lines[1]:sub(1, 200)
+end
+
+--- Register a buffer as a reviewable target.
+--- @param buf integer
+--- @param target table `{ source = string, path = string, meta = table|nil }`
+function M.register_target(buf, target)
+  state.targets[buf] = target
+end
+
+--- Target metadata for a buffer, synthesising one for plain files that were
+--- never opened through a source.
+function M.target(buf)
+  local existing = state.targets[buf]
+  if existing then
+    return existing
+  end
+  local name = vim.api.nvim_buf_get_name(buf)
+  return {
+    source = 'buffers',
+    path = name ~= '' and vim.fn.fnamemodify(name, ':.') or '[No Name]',
+    meta = nil,
+  }
+end
+
+--- Create an annotation over a 0-indexed, end-exclusive range.
+--- @param buf integer
+--- @param range table `{ srow, scol, erow, ecol }`
+--- @param kind string one of M.KINDS
+--- @param opts table|nil `{ body = string, replacement = string }`
+function M.add(buf, range, kind, opts)
+  opts = opts or {}
+  local srow, scol, erow, ecol = range[1], range[2], range[3], range[4]
+
+  -- Default gravities are what we want: the range grows when text is typed
+  -- inside it, but not when text is typed at either boundary.
+  local mark = vim.api.nvim_buf_set_extmark(buf, ns, srow, scol, {
+    end_row = erow,
+    end_col = ecol,
+  })
+
+  local id = state.next_id
+  state.next_id = id + 1
+
+  local annotation = {
+    id = id,
+    buf = buf,
+    extmark = mark,
+    kind = kind,
+    body = opts.body or '',
+    replacement = opts.replacement,
+    anchor_text = capture_anchor_text(buf, srow, scol, erow, ecol),
+  }
+  state.annotations[id] = annotation
+  notify(buf)
+  return annotation
+end
+
+function M.get(id)
+  return state.annotations[id]
+end
+
+function M.update(id, fields)
+  local a = state.annotations[id]
+  if not a then
+    return nil
+  end
+  for k, v in pairs(fields) do
+    a[k] = v
+  end
+  notify(a.buf)
+  return a
+end
+
+function M.remove(id)
+  local a = state.annotations[id]
+  if not a then
+    return false
+  end
+  if a.extmark and vim.api.nvim_buf_is_valid(a.buf) then
+    pcall(vim.api.nvim_buf_del_extmark, a.buf, ns, a.extmark)
+  end
+  state.annotations[id] = nil
+  notify(a.buf)
+  return true
+end
+
+function M.clear()
+  for _, a in pairs(state.annotations) do
+    if a.extmark and vim.api.nvim_buf_is_valid(a.buf) then
+      pcall(vim.api.nvim_buf_del_extmark, a.buf, ns, a.extmark)
+    end
+  end
+  state.annotations = {}
+  state.targets = {}
+  notify(nil)
+end
+
+function M.count()
+  return vim.tbl_count(state.annotations)
+end
+
+--- Current 0-indexed range of an annotation, read from its extmark.
+--- Returns nil when the buffer is gone or the mark was deleted (orphaned).
+function M.position(a)
+  if not a.extmark or not vim.api.nvim_buf_is_valid(a.buf) then
+    return nil
+  end
+  local ok, mark = pcall(vim.api.nvim_buf_get_extmark_by_id, a.buf, ns, a.extmark, { details = true })
+  if not ok or not mark or #mark == 0 then
+    return nil
+  end
+  local srow, scol, details = mark[1], mark[2], mark[3] or {}
+  return srow, scol, details.end_row or srow, details.end_col or scol
+end
+
+local function sort_by_position(list)
+  table.sort(list, function(x, y)
+    local xr, xc = M.position(x)
+    local yr, yc = M.position(y)
+    -- Orphaned annotations (no position) sort last, then by id for stability.
+    if not xr and not yr then return x.id < y.id end
+    if not xr then return false end
+    if not yr then return true end
+    if xr ~= yr then return xr < yr end
+    if xc ~= yc then return xc < yc end
+    return x.id < y.id
+  end)
+  return list
+end
+
+--- Annotations in one buffer, ordered by position.
+function M.list(buf)
+  local out = {}
+  for _, a in pairs(state.annotations) do
+    if a.buf == buf then
+      table.insert(out, a)
+    end
+  end
+  return sort_by_position(out)
+end
+
+--- Every annotation, grouped by buffer in buffer-number order and ordered by
+--- position within each buffer — the order harvest and the panel present.
+function M.all()
+  local bufs = {}
+  for _, a in pairs(state.annotations) do
+    bufs[a.buf] = true
+  end
+  local ordered = vim.tbl_keys(bufs)
+  table.sort(ordered)
+
+  local out = {}
+  for _, buf in ipairs(ordered) do
+    vim.list_extend(out, M.list(buf))
+  end
+  return out
+end
+
+--- Buffers that currently hold at least one annotation.
+function M.buffers()
+  local seen = {}
+  for _, a in pairs(state.annotations) do
+    seen[a.buf] = true
+  end
+  local out = vim.tbl_keys(seen)
+  table.sort(out)
+  return out
+end
+
+--- Annotations whose range covers a 0-indexed (row, col), innermost first.
+function M.at(buf, row, col)
+  local hits = {}
+  for _, a in ipairs(M.list(buf)) do
+    local srow, scol, erow, ecol = M.position(a)
+    if srow then
+      local after_start = row > srow or (row == srow and col >= scol)
+      -- End is exclusive, but a cursor sitting on the last character of the
+      -- range should still count as inside it.
+      local before_end = row < erow or (row == erow and col <= math.max(ecol - 1, scol))
+      if after_start and before_end then
+        table.insert(hits, a)
+      end
+    end
+  end
+  table.sort(hits, function(x, y)
+    local xr, xc, xer, xec = M.position(x)
+    local yr, yc, yer, yec = M.position(y)
+    -- Innermost (smallest span) first.
+    local xspan = (xer - xr) * 100000 + (xec - xc)
+    local yspan = (yer - yr) * 100000 + (yec - yc)
+    return xspan < yspan
+  end)
+  return hits
+end
+
+return M

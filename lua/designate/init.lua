@@ -1,0 +1,68 @@
+-- designate.nvim — review annotations held out-of-band.
+--
+-- Annotations are anchored to extmarks in the session, never written into the
+-- buffer text, so annotated source still compiles and `git diff` stays empty.
+
+local session = require('designate.session')
+local render = require('designate.render')
+local annotate = require('designate.annotate')
+
+local M = {}
+
+local defaults = {
+  -- Keymap prefix. Set to false to register no keymaps at all.
+  prefix = '<Leader>r',
+  keys = {
+    comment = 'c',
+    highlight = 'h',
+    insert = 'i',
+    delete = 'd',
+    substitute = 's',
+    edit = 'e',
+    remove = 'x',
+  },
+
+  -- Rendering
+  signs = true,
+  virt_text = true,
+  max_virt_width = 60,
+  -- CursorHold float showing the full body. Honours `updatetime`.
+  float = true,
+
+  icons = {
+    comment = '●',
+    highlight = '◆',
+    insert = '✚',
+    delete = '✖',
+    substitute = '⇄',
+  },
+}
+
+M.config = vim.deepcopy(defaults)
+
+function M.setup(opts)
+  M.config = vim.tbl_deep_extend('force', vim.deepcopy(defaults), opts or {})
+
+  render.setup(M.config)
+
+  if M.config.prefix then
+    annotate.register_keymaps(M.config)
+  end
+
+  vim.api.nvim_create_user_command('DesignateClear', function()
+    local n = session.count()
+    session.clear()
+    vim.notify(('[designate] cleared %d annotation(s)'):format(n))
+  end, { desc = 'Drop every annotation in the session' })
+end
+
+-- Public API ----------------------------------------------------------------
+
+M.session = session
+
+--- Every annotation in the session, grouped by buffer and ordered by position.
+function M.annotations()
+  return session.all()
+end
+
+return M
