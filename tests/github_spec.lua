@@ -6,7 +6,7 @@
 vim.opt.runtimepath:append(vim.fn.fnamemodify('.', ':p'))
 
 local designate = require('designate')
-designate.setup({ float = false })
+designate.setup({ float = false, recovery = { enabled = false } })
 
 local session = require('designate.session')
 local source = require('designate.source')

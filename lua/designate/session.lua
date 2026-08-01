@@ -101,6 +101,38 @@ function M.add(buf, range, kind, opts)
   return annotation
 end
 
+--- Re-create an annotation from a journal, bypassing anchor capture.
+---
+--- `range` may be nil, which produces an annotation attached to no extmark —
+--- an orphan, whose text survived but whose code could not be found again.
+--- @param status string|nil 'moved' or 'orphaned'; nil when re-anchored exactly
+function M.restore(buf, range, kind, opts)
+  opts = opts or {}
+  local mark = nil
+  if range then
+    mark = vim.api.nvim_buf_set_extmark(buf, ns, range[1], range[2], {
+      end_row = range[3],
+      end_col = range[4],
+    })
+  end
+
+  local id = state.next_id
+  state.next_id = id + 1
+
+  state.annotations[id] = {
+    id = id,
+    buf = buf,
+    extmark = mark,
+    kind = kind,
+    body = opts.body or '',
+    replacement = opts.replacement,
+    anchor_text = opts.anchor_text or '',
+    status = opts.status,
+  }
+  notify(buf)
+  return state.annotations[id]
+end
+
 function M.get(id)
   return state.annotations[id]
 end
@@ -115,6 +147,17 @@ function M.update(id, fields)
   end
   notify(a.buf)
   return a
+end
+
+--- Clear a 'moved' flag: the user has seen the annotation in place and accepted
+--- where recovery put it. Orphans keep their flag — they have no anchor, so
+--- there is nothing to accept.
+function M.acknowledge(id)
+  local a = state.annotations[id]
+  if a and a.status == 'moved' then
+    a.status = nil
+    notify(a.buf)
+  end
 end
 
 function M.remove(id)

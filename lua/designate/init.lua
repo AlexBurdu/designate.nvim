@@ -9,6 +9,7 @@ local annotate = require('designate.annotate')
 local panel = require('designate.panel')
 local harvest = require('designate.harvest')
 local source = require('designate.source')
+local recovery = require('designate.recovery')
 
 local M = {}
 
@@ -39,6 +40,22 @@ local defaults = {
     default_sink = 'clipboard',
     -- nil derives `{prefix}{keys.harvest}`; false disables the mapping.
     keymap = nil,
+  },
+
+  -- Crash recovery, not persistence: a write-behind journal whose only purpose
+  -- is undoing an accidental exit. It is offered once on startup and deleted
+  -- as soon as the work it protects is harvested, cleared, or declined.
+  recovery = {
+    enabled = true,
+    debounce_ms = 500,
+    -- Offer the journal on VimEnter. Disable to restore manually with
+    -- `require('designate.recovery').restore()`.
+    prompt_on_start = true,
+    -- How many lines either side of the saved position to search for the
+    -- anchored text before giving up and orphaning the annotation.
+    search_window = 40,
+    -- Where journals live. nil uses `stdpath('state')/designate`.
+    dir = nil,
   },
 
   panel = {
@@ -78,6 +95,7 @@ function M.setup(opts)
   panel.setup(M.config)
   annotate.setup(M.config)
   source.setup(M.config)
+  recovery.setup(M.config)
 
   if M.config.prefix then
     annotate.register_keymaps(M.config)
@@ -121,6 +139,7 @@ end
 -- Public API ----------------------------------------------------------------
 
 M.session = session
+M.recovery = recovery
 
 --- Every annotation in the session, grouped by buffer and ordered by position.
 function M.annotations()

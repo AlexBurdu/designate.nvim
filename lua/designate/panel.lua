@@ -113,6 +113,11 @@ local function build_annotations()
         if text == '' then
           text = '(' .. a.kind .. ')'
         end
+        -- Recovery re-anchored this by searching for its text, so say so: the
+        -- line it landed on is a good guess, not a fact.
+        if a.status == 'moved' then
+          text = text .. '  (moved)'
+        end
 
         local prefix = ('  %s %s  '):format(lnum and ('%4d'):format(lnum) or '   ~', icon)
         table.insert(lines, prefix .. text)

@@ -253,6 +253,9 @@ function M.show_float(buf)
     end
     local icon = config.icons[a.kind] or config.icons.comment
     local header = ('%s %s'):format(icon, a.kind)
+    if a.status == 'moved' then
+      header = header .. '  (moved — re-anchored after recovery)'
+    end
     table.insert(lines, header)
     highlights[#lines] = hl_for[a.kind] or 'DesignateComment'
 

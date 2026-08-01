@@ -220,6 +220,8 @@ function M.edit(annotation)
         body = draft.body,
         replacement = draft.replacement,
       })
+      -- Editing it in place is the user accepting where recovery re-anchored it.
+      session.acknowledge(annotation.id)
     end,
   })
 end

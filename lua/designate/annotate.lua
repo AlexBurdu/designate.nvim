@@ -122,6 +122,8 @@ function M.edit_under_cursor()
       return
     end
     session.update(a.id, { [field] = vim.trim(input) })
+    -- Editing it in place is the user accepting where recovery re-anchored it.
+    session.acknowledge(a.id)
   end)
 end
 

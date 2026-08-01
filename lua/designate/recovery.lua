@@ -1,0 +1,468 @@
+-- Crash recovery. Deliberately not persistence.
+--
+-- Losing an afternoon of review comments to a stray `:qa!` is unacceptable, but
+-- durable reviews would bring staleness, expiry and garbage collection with
+-- them. So this is a write-behind journal whose only purpose is undoing an
+-- accident: it is offered once on startup, and deleted as soon as the work it
+-- protects is finished or declined.
+--
+-- Extmarks cannot be serialized — they are live buffer state. The journal
+-- therefore records each annotation's line number *and* the text it was
+-- anchored to, and restore searches for that text near the saved line, the way
+-- `patch` applies a hunk with an offset. Code that moved is reattached and
+-- flagged; code that vanished is never silently reattached to something else.
+
+local session = require('designate.session')
+
+local M = {}
+
+local uv = vim.uv or vim.loop
+
+local config
+local timer = nil
+local restoring = false
+
+local function dir()
+  return (config and config.recovery.dir)
+    or vim.fs.joinpath(vim.fn.stdpath('state'), 'designate')
+end
+
+--- One journal per project, keyed by the working directory: reviews of
+--- different checkouts must not restore into each other.
+function M.path()
+  local key = vim.fn.sha256(vim.fn.getcwd()):sub(1, 16)
+  return vim.fs.joinpath(dir(), key .. '.json')
+end
+
+-- Writing --------------------------------------------------------------------
+
+--- How to find this buffer's content again after a restart.
+local function descriptor(buf)
+  local target = session.target(buf)
+
+  local name = vim.api.nvim_buf_get_name(buf)
+  if name ~= '' and not name:match('^designate://') and vim.fn.filereadable(name) == 1 then
+    return { kind = 'file', path = name }
+  end
+
+  local source = require('designate.source').current()
+  if target and target.source and source and target.source == source.source then
+    -- Enough to call the source's `load` directly on restore: no resolve, no
+    -- list, and no need for the source to support anything extra.
+    return {
+      kind = 'source',
+      source = target.source,
+      changelist = source.changelist,
+      path = target.path,
+      status = M.status_of(source, target.path),
+      side = target.meta and target.meta.side or nil,
+    }
+  end
+
+  return nil -- a scratch buffer we could not reproduce; not journalled
+end
+
+function M.status_of(current, path)
+  for _, item in ipairs(current.items or {}) do
+    if item.path == path then
+      return item.status
+    end
+  end
+  return 'modified'
+end
+
+--- The journal's contents for the session as it stands.
+function M.snapshot()
+  local entries = {}
+  local descriptors = {}
+
+  for _, a in ipairs(session.all()) do
+    if descriptors[a.buf] == nil then
+      descriptors[a.buf] = descriptor(a.buf) or false
+    end
+    local d = descriptors[a.buf]
+    if d then
+      local srow, scol, erow, ecol = session.position(a)
+      table.insert(entries, {
+        target = d,
+        kind = a.kind,
+        body = a.body,
+        replacement = a.replacement,
+        anchor_text = a.anchor_text,
+        -- An annotation that is already orphaned stays orphaned: searching for
+        -- its text again would be guessing, which is what orphaning avoids.
+        orphaned = srow == nil or nil,
+        -- 0-indexed, as the session uses internally.
+        srow = srow,
+        scol = scol,
+        erow = erow,
+        ecol = ecol,
+      })
+    end
+  end
+
+  return { version = 1, cwd = vim.fn.getcwd(), entries = entries }
+end
+
+function M.write()
+  local data = M.snapshot()
+  if #data.entries == 0 then
+    -- The journal never outlives the work it protects.
+    M.discard()
+    return
+  end
+  vim.fn.mkdir(dir(), 'p')
+  vim.fn.writefile({ vim.json.encode(data) }, M.path())
+end
+
+function M.discard()
+  if vim.fn.filereadable(M.path()) == 1 then
+    vim.fn.delete(M.path())
+  end
+end
+
+local function schedule_write()
+  if restoring or not config.recovery.enabled then
+    return
+  end
+  if timer then
+    timer:stop()
+    timer:close()
+  end
+  timer = uv.new_timer()
+  timer:start(config.recovery.debounce_ms, 0, function()
+    if timer then
+      timer:stop()
+      timer:close()
+      timer = nil
+    end
+    vim.schedule(function()
+      pcall(M.write)
+    end)
+  end)
+end
+
+--- Flush any pending write immediately.
+function M.flush()
+  if timer then
+    timer:stop()
+    timer:close()
+    timer = nil
+  end
+  if config.recovery.enabled then
+    pcall(M.write)
+  end
+end
+
+-- Reading --------------------------------------------------------------------
+
+function M.read()
+  if vim.fn.filereadable(M.path()) ~= 1 then
+    return nil
+  end
+  local lines = vim.fn.readfile(M.path())
+  local ok, data = pcall(vim.json.decode, table.concat(lines, '\n'))
+  if not ok or type(data) ~= 'table' or type(data.entries) ~= 'table' then
+    return nil
+  end
+  return data
+end
+
+--- Find `text` again in `buf`, near the line it used to be on.
+---
+--- Returns the row plus a status: nil when it is exactly where it was left,
+--- 'moved' when it was found nearby, and nothing at all when it is gone.
+local function reanchor(buf, entry)
+  if entry.orphaned then
+    return nil
+  end
+
+  local text = entry.anchor_text
+  local line_count = vim.api.nvim_buf_line_count(buf)
+  if text == nil or text == '' then
+    -- Nothing to match on: accept the saved line if it still exists.
+    if entry.srow and entry.srow < line_count then
+      return entry.srow, nil
+    end
+    return nil
+  end
+
+  local function line_at(row)
+    if row < 0 or row >= line_count then
+      return nil
+    end
+    return vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
+  end
+
+  local saved = entry.srow or 0
+  local scol = entry.scol or 0
+  local at_saved = line_at(saved)
+  if at_saved and at_saved:sub(scol + 1, scol + #text) == text then
+    return saved, nil
+  end
+
+  -- Widen outwards from the saved line so the nearest match wins.
+  for offset = 0, config.recovery.search_window do
+    for _, row in ipairs(offset == 0 and { saved } or { saved - offset, saved + offset }) do
+      local line = line_at(row)
+      if line and line:find(text, 1, true) then
+        return row, offset == 0 and nil or 'moved'
+      end
+    end
+  end
+
+  return nil
+end
+
+--- Rebuild one entry's annotation in `buf`.
+local function restore_entry(buf, entry)
+  local row, status = reanchor(buf, entry)
+  -- Not `row and status or 'orphaned'`: an exact reattach has a row and a nil
+  -- status, which that expression would report as orphaned.
+  if not row then
+    status = 'orphaned'
+  end
+
+  local range = nil
+  if row then
+    local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1] or ''
+    local text = entry.anchor_text or ''
+    local scol = entry.scol or 0
+    if status == 'moved' and text ~= '' then
+      -- The text may have moved sideways as well as down; re-find the column.
+      local found = line:find(text, 1, true)
+      scol = found and (found - 1) or scol
+    end
+    scol = math.min(scol, #line)
+
+    local erow = row + ((entry.erow or entry.srow or 0) - (entry.srow or 0))
+    erow = math.min(math.max(erow, row), vim.api.nvim_buf_line_count(buf) - 1)
+    local end_line = vim.api.nvim_buf_get_lines(buf, erow, erow + 1, false)[1] or ''
+    local ecol = math.min(entry.ecol or #end_line, #end_line)
+    if erow == row and ecol < scol then
+      ecol = math.min(scol + #text, #line)
+    end
+
+    range = { row, scol, erow, ecol }
+  end
+
+  session.restore(buf, range, entry.kind, {
+    body = entry.body,
+    replacement = entry.replacement,
+    anchor_text = entry.anchor_text,
+    status = status,
+  })
+end
+
+local function find_buffer(name)
+  for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_name(buf) == name then
+      return buf
+    end
+  end
+  return nil
+end
+
+--- Rebuild the read-only scratch buffer a source-backed target lived in.
+local function source_buffer(d, lines)
+  local name = ('designate://%s/%s/%s/%s'):format(
+    d.source, tostring(d.changelist.id), d.side or 'head', d.path)
+
+  -- Reopening the same review in a still-running session must not create a
+  -- second buffer for the same file.
+  local existing = find_buffer(name)
+  if existing then
+    return existing
+  end
+
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(buf, name)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.bo[buf].buftype = 'nofile'
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].bufhidden = 'hide'
+  local ft = vim.filetype.match({ filename = d.path, buf = buf })
+  if ft then
+    vim.bo[buf].filetype = ft
+  end
+  vim.bo[buf].modifiable = false
+  vim.bo[buf].modified = false
+  return buf
+end
+
+--- Group entries by the buffer they need, materialize each, and rebuild.
+local function restore_entries(entries, done)
+  local groups, order = {}, {}
+  for _, entry in ipairs(entries) do
+    local d = entry.target or {}
+    local key = d.kind == 'file' and ('file:' .. d.path)
+      or ('source:%s:%s:%s:%s'):format(d.source, tostring((d.changelist or {}).id),
+        d.side or '-', d.path)
+    if not groups[key] then
+      groups[key] = { descriptor = d, entries = {} }
+      table.insert(order, key)
+    end
+    table.insert(groups[key].entries, entry)
+  end
+
+  local pending = #order
+  if pending == 0 then
+    done(0)
+    return
+  end
+
+  local restored = 0
+  local function finish()
+    pending = pending - 1
+    if pending == 0 then
+      done(restored)
+    end
+  end
+
+  for _, key in ipairs(order) do
+    local group = groups[key]
+    local d = group.descriptor
+
+    if d.kind == 'file' then
+      local buf = vim.fn.bufadd(d.path)
+      vim.fn.bufload(buf)
+      for _, entry in ipairs(group.entries) do
+        restore_entry(buf, entry)
+        restored = restored + 1
+      end
+      finish()
+    elseif d.kind == 'source' then
+      local spec = require('designate.source').get(d.source)
+      if not spec then
+        finish()
+      else
+        spec.load(d.changelist, { path = d.path, status = d.status }, function(content, err)
+          vim.schedule(function()
+            local lines = content and (d.side == 'base' and content.base or content.head)
+            if not lines then
+              -- The changelist may be gone, or `gh` may be unauthenticated.
+              -- Say so rather than silently dropping review comments.
+              vim.notify(('[designate] could not restore %s: %s')
+                :format(d.path, err or 'source returned no content'), vim.log.levels.WARN)
+              return finish()
+            end
+
+            local buf = source_buffer(d, lines)
+            session.register_target(buf, {
+              source = d.source,
+              path = d.path,
+              meta = vim.tbl_extend('force', d.changelist.meta or {},
+                d.side and { side = d.side } or {}),
+            })
+            for _, entry in ipairs(group.entries) do
+              restore_entry(buf, entry)
+              restored = restored + 1
+            end
+            finish()
+          end)
+        end)
+      end
+    else
+      finish()
+    end
+  end
+end
+
+--- Restore the journal, reporting how many annotations came back and how many
+--- could not be reattached to their original code.
+function M.restore(cb)
+  local data = M.read()
+  if not data then
+    if cb then cb(0) end
+    return
+  end
+
+  restoring = true
+  restore_entries(data.entries, function(restored)
+    restoring = false
+
+    local moved, orphaned = 0, 0
+    for _, a in ipairs(session.all()) do
+      if a.status == 'moved' then
+        moved = moved + 1
+      elseif a.status == 'orphaned' then
+        orphaned = orphaned + 1
+      end
+    end
+
+    local msg = ('restored %d annotation(s)'):format(restored)
+    if moved > 0 then
+      msg = msg .. (', %d moved'):format(moved)
+    end
+    if orphaned > 0 then
+      msg = msg .. (', %d orphaned'):format(orphaned)
+    end
+    vim.notify('[designate] ' .. msg,
+      orphaned > 0 and vim.log.levels.WARN or vim.log.levels.INFO)
+
+    -- The journal is rewritten from the restored session, so a second crash is
+    -- still covered; the stale copy is not kept around.
+    M.write()
+    if cb then cb(restored) end
+  end)
+end
+
+--- Offer the journal, if there is one. Declining deletes it.
+function M.prompt()
+  local data = M.read()
+  if not data or #data.entries == 0 then
+    return
+  end
+
+  local n = #data.entries
+  vim.ui.select(
+    { 'Restore', 'Discard' },
+    { prompt = ('[designate] %d unharvested annotation(s) from a previous session'):format(n) },
+    function(choice)
+      if choice == 'Restore' then
+        M.restore()
+      else
+        -- Both an explicit discard and a dismissed prompt drop the journal:
+        -- leaving it would re-ask on every startup.
+        M.discard()
+      end
+    end
+  )
+end
+
+local subscribed = false
+
+function M.setup(cfg)
+  config = cfg
+
+  -- setup() may be called again when a config is reloaded; subscribe only once
+  -- so one mutation does not queue N journal writes. `schedule_write` re-reads
+  -- `enabled` on every call, so a later setup can still turn recovery off.
+  if not subscribed then
+    subscribed = true
+    session.on_change(schedule_write)
+  end
+
+  local augroup = vim.api.nvim_create_augroup('DesignateRecovery', { clear = true })
+  if not config.recovery.enabled then
+    return
+  end
+  vim.api.nvim_create_autocmd('VimLeavePre', {
+    group = augroup,
+    callback = function()
+      M.flush()
+    end,
+  })
+
+  if config.recovery.prompt_on_start then
+    vim.api.nvim_create_autocmd('VimEnter', {
+      group = augroup,
+      once = true,
+      callback = function()
+        vim.schedule(M.prompt)
+      end,
+    })
+  end
+end
+
+return M

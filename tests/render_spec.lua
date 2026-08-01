@@ -3,7 +3,7 @@
 vim.opt.runtimepath:append(vim.fn.fnamemodify('.', ':p'))
 
 local designate = require('designate')
-designate.setup({ float = true })
+designate.setup({ float = true, recovery = { enabled = false } })
 
 local session = require('designate.session')
 local render = require('designate.render')

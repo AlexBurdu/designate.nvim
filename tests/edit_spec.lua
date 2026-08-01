@@ -2,7 +2,7 @@
 
 vim.opt.runtimepath:append(vim.fn.fnamemodify('.', ':p'))
 
-require('designate').setup({ float = false })
+require('designate').setup({ float = false, recovery = { enabled = false } })
 
 local session = require('designate.session')
 local edit = require('designate.edit')
