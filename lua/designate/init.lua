@@ -8,6 +8,7 @@ local render = require('designate.render')
 local annotate = require('designate.annotate')
 local panel = require('designate.panel')
 local harvest = require('designate.harvest')
+local source = require('designate.source')
 
 local M = {}
 
@@ -24,6 +25,14 @@ local defaults = {
     remove = 'x',
     panel = 'l',
     harvest = 'y',
+  },
+
+  review = {
+    default_source = 'buffers',
+    -- Open a two-sided item in a native diff split when the source supplies a
+    -- base as well as a head.
+    diff = true,
+    diff_position = 'right', -- which side the head lands on
   },
 
   harvest = {
@@ -68,6 +77,7 @@ function M.setup(opts)
   render.setup(M.config)
   panel.setup(M.config)
   annotate.setup(M.config)
+  source.setup(M.config)
 
   if M.config.prefix then
     annotate.register_keymaps(M.config)
@@ -77,6 +87,26 @@ function M.setup(opts)
 
   vim.api.nvim_create_user_command('DesignatePanel', panel.toggle, {
     desc = 'Toggle the designate annotation panel',
+  })
+
+  vim.api.nvim_create_user_command('DesignateReview', function(a)
+    -- First word selects the source; the rest is passed to it verbatim.
+    local name, arg = a.args:match('^(%S*)%s*(.*)$')
+    source.review(name, arg ~= '' and arg or nil, function()
+      panel.show_changelist()
+    end)
+  end, {
+    nargs = '*',
+    complete = function(arglead, line)
+      -- Only complete the source name, which is the first argument.
+      if line:match('^%s*%S+%s+%S*$') == nil then
+        return {}
+      end
+      return vim.tbl_filter(function(name)
+        return vim.startswith(name, arglead)
+      end, source.source_names())
+    end,
+    desc = 'Review a changelist from a registered source',
   })
 
   harvest.register(M.config)
@@ -107,6 +137,25 @@ end
 --- Names of every registered sink.
 function M.sink_names()
   return harvest.sink_names()
+end
+
+--- Register a content source: a table of three callbacks,
+--- `resolve(arg, cb)`, `list(changelist, cb)` and `load(changelist, item, cb)`.
+--- Any callback may report failure with `cb(nil, 'message')`.
+function M.register_source(name, spec)
+  source.register_source(name, spec)
+end
+
+--- Names of every registered source.
+function M.source_names()
+  return source.source_names()
+end
+
+--- Start a review programmatically. See `:DesignateReview`.
+function M.review(name, arg, cb)
+  source.review(name, arg, cb or function()
+    panel.show_changelist()
+  end)
 end
 
 --- Run a harvest programmatically. See `:DesignateHarvest`.

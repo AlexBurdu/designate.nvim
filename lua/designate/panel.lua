@@ -14,7 +14,10 @@ local ns = vim.api.nvim_create_namespace('designate.panel')
 local state = {
   win = nil,
   buf = nil,
-  line_map = {}, -- panel line (1-indexed) -> annotation id
+  -- 'annotations' lists what you have written; 'changelist' lists the files of
+  -- the changelist under review. <Tab> switches between them.
+  mode = 'annotations',
+  line_map = {}, -- panel line (1-indexed) -> annotation id or item path
 }
 
 local config
@@ -40,8 +43,56 @@ local function display_path(buf)
   return name ~= '' and vim.fn.fnamemodify(name, ':.') or ('[buffer %d]'):format(buf)
 end
 
+local status_hl = {
+  added = 'DesignateInsert',
+  deleted = 'DesignateDelete',
+  renamed = 'DesignateSubstitute',
+  copied = 'DesignateSubstitute',
+}
+
+--- Build the file list of the changelist under review.
+local function build_changelist()
+  local current = require('designate.source').current()
+  if not current then
+    return { 'No changelist under review.', '', 'Start one with :DesignateReview' },
+      { [1] = { group = 'Comment', col = 0, end_col = 26 } }, {}, 0
+  end
+
+  local lines, marks, map = {}, {}, {}
+
+  table.insert(lines, current.changelist.title or tostring(current.changelist.id))
+  marks[1] = { group = 'Directory', col = 0, end_col = #lines[1] }
+
+  -- How many annotations each path already carries, so reviewed files are
+  -- visible at a glance.
+  local counts = {}
+  for _, a in ipairs(session.all()) do
+    local path = display_path(a.buf)
+    counts[path] = (counts[path] or 0) + 1
+  end
+
+  for _, item in ipairs(current.items) do
+    local n = counts[item.path]
+    local row = ('  %s%s'):format(item.path, n and (' (%d)'):format(n) or '')
+    table.insert(lines, row)
+    map[#lines] = { path = item.path }
+    marks[#lines] = {
+      group = status_hl[item.status] or 'Normal',
+      col = 0,
+      end_col = 2 + #item.path,
+    }
+  end
+
+  if #current.items == 0 then
+    table.insert(lines, '  (no files)')
+    marks[#lines] = { group = 'Comment', col = 0, end_col = #lines[#lines] }
+  end
+
+  return lines, marks, map, #current.items
+end
+
 --- Build the panel's lines plus the highlights and line map that go with them.
-local function build()
+local function build_annotations()
   local lines, marks, map = {}, {}, {}
   local total = 0
 
@@ -84,6 +135,13 @@ local function build()
   return lines, marks, map, total
 end
 
+local function build()
+  if state.mode == 'changelist' then
+    return build_changelist()
+  end
+  return build_annotations()
+end
+
 function M.refresh()
   if not M.is_open() then
     return
@@ -105,18 +163,67 @@ function M.refresh()
   end
 
   if vim.api.nvim_win_is_valid(state.win) then
-    vim.wo[state.win].statusline = ('  designate — %d annotation(s)'):format(total)
+    vim.wo[state.win].statusline = state.mode == 'changelist'
+      and ('  designate — %d file(s)'):format(total)
+      or ('  designate — %d annotation(s)'):format(total)
   end
 end
 
---- The annotation on the panel's current line, if any.
-local function current()
+--- Whatever the panel's cursor line refers to: an annotation in annotations
+--- mode, a `{ path = ... }` entry in changelist mode, or nil.
+local function current_row()
   if not M.is_open() then
     return nil
   end
   local lnum = vim.api.nvim_win_get_cursor(state.win)[1]
-  local id = state.line_map[lnum]
-  return id and session.get(id) or nil
+  return state.line_map[lnum]
+end
+
+--- The annotation on the panel's current line, if any.
+local function current()
+  local row = current_row()
+  if type(row) ~= 'number' then
+    return nil
+  end
+  return session.get(row)
+end
+
+function M.set_mode(mode)
+  state.mode = mode
+  M.refresh()
+end
+
+function M.toggle_mode()
+  M.set_mode(state.mode == 'changelist' and 'annotations' or 'changelist')
+end
+
+--- Open the panel showing the changelist under review.
+function M.show_changelist()
+  state.mode = 'changelist'
+  M.open()
+  M.refresh()
+end
+
+--- Act on the panel's cursor line: open a file in changelist mode, jump to an
+--- annotation in annotations mode.
+function M.select(stay)
+  local row = current_row()
+  if type(row) == 'table' and row.path then
+    -- Opening happens in a window other than the panel.
+    local panel_win = state.win
+    for _, win in ipairs(vim.api.nvim_list_wins()) do
+      if win ~= panel_win then
+        vim.api.nvim_set_current_win(win)
+        break
+      end
+    end
+    require('designate.source').open_path(row.path)
+    if stay and M.is_open() then
+      vim.api.nvim_set_current_win(panel_win)
+    end
+    return
+  end
+  M.jump(stay)
 end
 
 --- Jump to an annotation's buffer and position. `stay` keeps focus in the panel.
@@ -186,8 +293,9 @@ local function setup_keymaps(buf)
   local map = function(lhs, fn, desc)
     vim.keymap.set('n', lhs, fn, { buffer = buf, nowait = true, silent = true, desc = desc })
   end
-  map('<CR>', function() M.jump(false) end, 'Designate: jump to annotation')
-  map('o', function() M.jump(true) end, 'Designate: preview annotation')
+  map('<CR>', function() M.select(false) end, 'Designate: open panel entry')
+  map('o', function() M.select(true) end, 'Designate: preview panel entry')
+  map('<Tab>', M.toggle_mode, 'Designate: switch panel mode')
   map('e', M.edit_current, 'Designate: edit annotation')
   map('d', M.remove_current, 'Designate: remove annotation')
   map('x', M.remove_current, 'Designate: remove annotation')
