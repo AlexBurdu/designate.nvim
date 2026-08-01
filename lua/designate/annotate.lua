@@ -1,8 +1,11 @@
 -- Creating, editing and removing annotations, plus the keymaps that drive them.
 
 local session = require('designate.session')
+local edit = require('designate.edit')
 
 local M = {}
+
+local config = { editor = 'float' }
 
 -- Kinds that propose replacement text rather than only commenting on a range.
 local proposes_text = { insert = true, substitute = true }
@@ -62,6 +65,11 @@ function M.create(kind, range)
   local buf = vim.api.nvim_get_current_buf()
   local optional = kind == 'highlight' or kind == 'delete'
 
+  if config.editor == 'float' then
+    edit.compose(buf, range, kind)
+    return
+  end
+
   vim.ui.input({ prompt = prompts[kind] .. ': ' }, function(input)
     if input == nil then
       return -- cancelled
@@ -103,6 +111,11 @@ function M.edit_under_cursor()
     vim.notify('[designate] no annotation under cursor', vim.log.levels.WARN)
     return
   end
+  if config.editor == 'float' then
+    edit.edit(a)
+    return
+  end
+
   local field = proposes_text[a.kind] and 'replacement' or 'body'
   vim.ui.input({ prompt = prompts[a.kind] .. ': ', default = a[field] or '' }, function(input)
     if input == nil then
@@ -121,9 +134,13 @@ function M.remove_under_cursor()
   session.remove(a.id)
 end
 
-function M.register_keymaps(config)
-  local p = config.prefix
-  local k = config.keys
+function M.setup(cfg)
+  config = cfg
+end
+
+function M.register_keymaps(cfg)
+  local p = cfg.prefix
+  local k = cfg.keys
 
   local kinds = {
     [k.comment] = 'comment',

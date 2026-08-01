@@ -31,6 +31,11 @@ local defaults = {
     focus = false,
   },
 
+  -- How annotation text is entered: a floating scratch buffer that holds
+  -- multiple lines and highlights proposed code, or a single-line
+  -- `vim.ui.input` prompt.
+  editor = 'float', -- 'float' | 'input'
+
   -- Rendering
   signs = true,
   virt_text = true,
@@ -54,6 +59,7 @@ function M.setup(opts)
 
   render.setup(M.config)
   panel.setup(M.config)
+  annotate.setup(M.config)
 
   if M.config.prefix then
     annotate.register_keymaps(M.config)
