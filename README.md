@@ -1,0 +1,346 @@
+# designate.nvim
+
+Review code in Neovim without writing a single byte into it.
+
+Annotations are anchored to **extmarks**, not to line numbers and not to markup in the
+buffer text. Annotated source still compiles, `git diff` stays empty, and comments follow
+the code as you edit around them.
+
+Two symmetric extension points:
+
+```
+ SOURCES ──▶ SESSION (targets + annotations) ──▶ SINKS
+ buffers          extmark-anchored                clipboard
+ git                                              <your own>
+ github
+ <your own>
+```
+
+Review output **never** goes back to the system the code came from. GitHub is *a source*,
+not a destination: your comments go to the sinks you register, or to the clipboard.
+
+## Install
+
+lazy.nvim:
+
+```lua
+{
+  'AlexBurdu/designate.nvim',
+  config = function()
+    require('designate').setup({})
+  end,
+}
+```
+
+Requires Neovim 0.10+. The `github` source additionally needs the [`gh`](https://cli.github.com)
+CLI on `PATH`; nothing else has dependencies.
+
+## Use
+
+| Key | Mode | Action |
+|---|---|---|
+| `<Leader>rc` | n/v | comment on the line or selection |
+| `<Leader>rh` | n/v | highlight |
+| `<Leader>ri` | n/v | propose an insertion |
+| `<Leader>rd` | n/v | propose a deletion |
+| `<Leader>rs` | n/v | propose a substitution |
+| `<Leader>re` | n | edit the annotation under the cursor |
+| `<Leader>rx` | n | remove the annotation under the cursor |
+| `<Leader>rl` | n | toggle the panel |
+| `<Leader>ry` | n | harvest to the default sink |
+
+| Command | |
+|---|---|
+| `:DesignateReview [source] [arg]` | start reviewing a changelist |
+| `:DesignatePanel` | toggle the side panel |
+| `:DesignateHarvest[!] [sink]` | send annotations to a sink (`!` = current buffer only; accepts a range) |
+| `:DesignateClear` | drop every annotation in the session |
+
+Annotations show as a range highlight, a gutter sign, and end-of-line virtual text. Rest
+the cursor on one and a float shows the full body (`CursorHold`, so it honours
+`updatetime`). The panel lists everything in the session grouped by file; `<Tab>` switches
+it between the annotation list and the changelist's file list, `<CR>` jumps, `e` edits and
+`d` removes.
+
+### Kinds
+
+| Kind | Meaning | Carries |
+|---|---|---|
+| `comment` | a plain remark on a range | `body` |
+| `highlight` | draw attention, remark optional | `body` |
+| `insert` | propose adding text here | `replacement` |
+| `delete` | propose removing this range | `body` (the reason) |
+| `substitute` | propose replacing this range | `replacement` |
+
+### Reviewing a changelist
+
+```vim
+:DesignateReview                    " open buffers (the default)
+:DesignateReview git HEAD~3         " working tree against HEAD~3
+:DesignateReview git main...        " HEAD against the merge base with main
+:DesignateReview github 42          " a pull request, by number, URL, or none for the current branch
+```
+
+Two-sided items open in a native diff split — `]c` / `[c` hunk navigation, no
+`diffview.nvim` dependency. You can annotate either side.
+
+### Harvesting
+
+`:DesignateHarvest` collects the session's annotations, hands them to a sink, and — only
+if the sink confirms — drops them from the session. There is nothing in your buffer to
+strip, so **harvest never modifies a byte of your files**. A sink that returns `false` or
+raises leaves the session exactly as it was.
+
+The default `clipboard` sink yanks to `+`:
+
+```
+lua/designate/render.lua:84
+  [comment] this returns true for insert — operator precedence
+  [substitute] proposes_text[annotation.kind] ~> explicit lookup
+lua/designate/panel.lua:216
+  [highlight] worth a test
+```
+
+## Extending: sinks
+
+A sink is **synchronous**: `function(entries) -> boolean`. A truthy return confirms
+consumption; falsy or an error leaves everything untouched. It is called exactly once,
+inside a `pcall`. Sinks that need the network can use `vim.system():wait()`.
+
+```lua
+local designate = require('designate')
+
+designate.register_sink('notes', function(entries)
+  local lines = {}
+  for _, e in ipairs(entries) do
+    table.insert(lines, ('- [ ] %s:%d — %s'):format(e.file, e.lnum, e.text))
+  end
+  vim.fn.writefile(lines, vim.fn.expand('~/review-notes.md'), 'a')
+  return true -- consumed; annotations are dropped from the session
+end)
+```
+
+`:DesignateHarvest notes` now routes there, and the name completes on the command line.
+
+A sink that POSTs somewhere, refusing to consume anything if the request fails:
+
+```lua
+designate.register_sink('tracker', function(entries)
+  local res = vim.system({
+    'curl', '-sf', '-X', 'POST', 'https://reviews.example.com/api/reviews',
+    '-H', 'content-type: application/json',
+    '--data-binary', '@-',
+  }, { stdin = vim.json.encode(entries) }):wait()
+
+  if res.code ~= 0 then
+    vim.notify('tracker rejected the review; nothing was cleared', vim.log.levels.ERROR)
+    return false -- the session survives, so nothing is lost
+  end
+  return true
+end)
+```
+
+### Entry schema
+
+Field names and `kind` values are deliberately identical to
+[critic.nvim](https://github.com/AlexBurdu/critic.nvim), so **a sink written for
+critic.nvim works here unmodified**. The rest is additive.
+
+| Field | |
+|---|---|
+| `file` | path of the annotated target |
+| `lnum` `col` `end_lnum` `end_col` | 1-indexed range; all `0` when orphaned |
+| `kind` | `comment` \| `highlight` \| `insert` \| `delete` \| `substitute` |
+| `text` | critic.nvim-compatible rendering (`old ~> new` for substitutions) |
+| `context` | the full first line of the annotated range |
+| `body` | what you wrote |
+| `replacement` | proposed text, for `insert` and `substitute` |
+| `selection` | the annotated text, read live from the buffer |
+| `source` | name of the source the target came from |
+| `meta` | the source's `changelist.meta` merged with `item.meta`; `nil` for `buffers` |
+| `orphaned` | `true` when the anchor is gone, so the position carries no information |
+
+## Extending: sources
+
+A source is a table of three callbacks. All are **callback-style**, because the
+interesting sources are network-bound and must not block the editor; a synchronous source
+just calls `cb` immediately. Any callback may report failure with `cb(nil, 'message')`,
+which is surfaced through `vim.notify` and aborts that operation without touching the
+session.
+
+```lua
+require('designate').register_source('gitlab', {
+  -- Turn a user argument into a changelist. `arg` is whatever follows the
+  -- source name in :DesignateReview, or nil meaning "infer from context".
+  resolve = function(arg, cb)
+    vim.system({ 'glab', 'mr', 'view', arg or '', '--output', 'json' }, { text = true },
+      function(res)
+        if res.code ~= 0 then
+          return cb(nil, vim.trim(res.stderr))
+        end
+        local mr = vim.json.decode(res.stdout)
+        cb({
+          id = tostring(mr.iid),
+          title = mr.title,
+          -- `meta` is opaque to the core and is copied verbatim onto every
+          -- harvested entry, so a sink can tell which MR a comment came from.
+          meta = { project = mr.project_id, sha = mr.sha, base = mr.diff_refs.base_sha },
+        })
+      end)
+  end,
+
+  -- List the reviewable files.
+  list = function(changelist, cb)
+    cb({
+      { path = 'src/auth.ts', status = 'modified', additions = 12, deletions = 3 },
+    })
+  end,
+
+  -- Fetch one item's content. Called lazily, only when the file is opened.
+  load = function(changelist, item, cb)
+    -- `head` and `base` are line arrays. base = nil for an added file, head =
+    -- nil for a deleted one. Supply only one side and no diff split is offered.
+    cb({ head = { 'line one', 'line two' }, base = { 'line one' } })
+  end,
+})
+```
+
+`:DesignateReview gitlab !456` now works, and `gitlab` completes on the command line.
+
+Everything downstream is core and source-agnostic: scratch buffers, filetype detection,
+the diff split, extmark anchoring, the panel, annotating, harvest and recovery. **A source
+supplies metadata and bytes; nothing more.**
+
+Instead of returning content, an item may name a live buffer as `item.buf`, in which case
+the core annotates that buffer directly rather than materializing a copy — this is how the
+built-in `buffers` source works, and `load` is then never called.
+
+Because review output never returns to the origin system, a source never has to compute
+diff positions, reconcile hunk headers, or care whether a line falls inside the diff — the
+hard parts of pull-request comment tooling simply do not arise.
+
+### Built-in sources
+
+| Name | Argument | |
+|---|---|---|
+| `buffers` | — | whatever you already have open; the zero-config default |
+| `git` | rev or range (`HEAD~3`, `main..`, `main...`) | local diff, no network |
+| `github` | PR number, URL, or nothing to infer from the branch | via `gh` |
+
+## Crash recovery
+
+The session lives in memory and dies with the nvim process — reviews are not durable
+objects. But losing an afternoon of comments to a stray `:qa!` is another matter, so a
+debounced write-behind journal is kept under `stdpath('state')/designate/`, and offered
+**once** on the next startup.
+
+Extmarks cannot be serialized, so the journal records each annotation's position *plus the
+text it was anchored to*, and restore searches for that text near the saved line, the way
+`patch` applies a hunk with an offset:
+
+- exact match at the saved line → reattached silently;
+- match within `search_window` lines → reattached, flagged **moved** in the panel and the
+  float, cleared once you edit the annotation;
+- no match → kept with its text, flagged **orphaned**, attached to nothing. An orphan is
+  never silently reattached to code that merely looks similar.
+
+The journal never outlives the work it protects: a successful harvest, `:DesignateClear`,
+or declining the prompt all delete it.
+
+## Configuration
+
+Defaults shown.
+
+```lua
+require('designate').setup({
+  prefix = '<Leader>r', -- false registers no keymaps at all
+  keys = {
+    comment = 'c', highlight = 'h', insert = 'i', delete = 'd', substitute = 's',
+    edit = 'e', remove = 'x', panel = 'l', harvest = 'y',
+  },
+
+  review = {
+    default_source = 'buffers',
+    diff = true,             -- diff split when a source supplies both sides
+    diff_position = 'right', -- which side the head lands on
+  },
+
+  harvest = {
+    default_sink = 'clipboard',
+    keymap = nil, -- nil derives `{prefix}{keys.harvest}`; false disables it
+  },
+
+  panel = {
+    width = 44,
+    position = 'right', -- 'right' | 'left'
+    focus = false,      -- move the cursor into the panel when it opens
+  },
+
+  recovery = {
+    enabled = true,
+    debounce_ms = 500,
+    prompt_on_start = true, -- else restore manually via the API
+    search_window = 40,     -- lines either side to search before orphaning
+    dir = nil,              -- nil uses `stdpath('state')/designate`
+  },
+
+  editor = 'float', -- 'float' (multi-line scratch buffer) | 'input'
+
+  signs = true,
+  virt_text = true,
+  max_virt_width = 60,
+  float = true, -- CursorHold preview; honours `updatetime`
+
+  icons = {
+    comment = '●', highlight = '◆', insert = '✚', delete = '✖', substitute = '⇄',
+  },
+})
+```
+
+### Highlights
+
+All groups are defined with `default = true` and derive their colors from standard groups,
+so they travel across colorschemes and you can override any of them freely:
+`DesignateComment`, `DesignateHighlight`, `DesignateInsert`, `DesignateDelete`,
+`DesignateSubstitute`, `DesignateVirtText`, `DesignateOrphan`.
+
+## Lua API
+
+```lua
+local designate = require('designate')
+
+designate.register_sink(name, fn)     -- see "Extending: sinks"
+designate.sink_names()
+designate.register_source(name, spec) -- see "Extending: sources"
+designate.source_names()
+
+designate.review(name, arg, cb)       -- as :DesignateReview
+designate.harvest(opts)               -- as :DesignateHarvest; opts: { sink, current, range }
+designate.entries(opts)               -- build entries without running a sink
+designate.annotations()               -- every annotation, in presentation order
+
+designate.session                     -- the low-level store
+designate.recovery                    -- .restore(cb), .prompt(), .discard()
+designate.config
+```
+
+## Tests
+
+```sh
+tests/run.sh            # every spec
+tests/run.sh harvest    # one spec
+```
+
+Headless, no network: the `github` source takes its command runner from an overridable
+`executor`, and the source contract itself is exercised through a stub source defined in
+the spec.
+
+## Related
+
+[critic.nvim](https://github.com/AlexBurdu/critic.nvim) — the same workflow for prose,
+where CriticMarkup written *into* the text is the right answer. The two are compatible at
+the sink boundary.
+
+## License
+
+Apache 2.0
