@@ -138,24 +138,38 @@ function M.setup(cfg)
     })
   end
 
-  session.on_change(function(buf)
-    if buf then
-      M.refresh(buf)
-    else
-      M.refresh_all()
-    end
-  end)
+  -- setup() may be called again when a config is reloaded; subscribe only once
+  -- so a single change does not trigger N redraws.
+  if not M.subscribed then
+    M.subscribed = true
+    session.on_change(function(buf)
+      if buf then
+        M.refresh(buf)
+      else
+        M.refresh_all()
+      end
+    end)
+  end
 end
+
+-- Buffers currently carrying decorations. Tracked because a buffer whose last
+-- annotation has just gone still needs its decorations cleared, and by then the
+-- session no longer lists it.
+local decorated = {}
 
 function M.refresh(buf)
   if not vim.api.nvim_buf_is_valid(buf) then
+    decorated[buf] = nil
     return
   end
   vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
 
+  local annotations = session.list(buf)
+  decorated[buf] = #annotations > 0 or nil
+
   local line_count = vim.api.nvim_buf_line_count(buf)
 
-  for _, a in ipairs(session.list(buf)) do
+  for _, a in ipairs(annotations) do
     local srow, scol, erow, ecol = session.position(a)
     if srow and srow < line_count then
       local group = hl_for[a.kind] or 'DesignateComment'
@@ -190,7 +204,16 @@ function M.refresh(buf)
 end
 
 function M.refresh_all()
+  local seen = {}
   for _, buf in ipairs(session.buffers()) do
+    seen[buf] = true
+  end
+  -- Include buffers that were decorated but no longer hold annotations, so a
+  -- global change such as :DesignateClear actually erases what is on screen.
+  for buf in pairs(decorated) do
+    seen[buf] = true
+  end
+  for buf in pairs(seen) do
     M.refresh(buf)
   end
 end

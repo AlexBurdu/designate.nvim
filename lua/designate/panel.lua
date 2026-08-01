@@ -146,6 +146,12 @@ function M.refresh()
   if not M.is_open() then
     return
   end
+  -- The panel window can survive its buffer being wiped from under it; treat
+  -- that as closed rather than writing to an invalid buffer.
+  if not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then
+    state.win, state.buf, state.line_map = nil, nil, {}
+    return
+  end
 
   local lines, marks, map, total = build()
   state.line_map = map
@@ -204,18 +210,36 @@ function M.show_changelist()
   M.refresh()
 end
 
+--- Focus a window that is not the panel, opening one if the panel is the only
+--- window left. Without this, content would load into the panel window itself
+--- and destroy the panel. Returns false if no window could be obtained.
+function M.focus_other_window()
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if win ~= state.win then
+      vim.api.nvim_set_current_win(win)
+      return true
+    end
+  end
+
+  if not M.is_open() then
+    return true -- no panel to protect; the current window is fine
+  end
+
+  -- The panel is the only window: split off a new one for the content.
+  local side = config.panel.position == 'left' and 'rightbelow' or 'leftabove'
+  vim.cmd(('%s vsplit'):format(side))
+  vim.cmd('enew')
+  return vim.api.nvim_get_current_win() ~= state.win
+end
+
 --- Act on the panel's cursor line: open a file in changelist mode, jump to an
 --- annotation in annotations mode.
 function M.select(stay)
   local row = current_row()
   if type(row) == 'table' and row.path then
-    -- Opening happens in a window other than the panel.
     local panel_win = state.win
-    for _, win in ipairs(vim.api.nvim_list_wins()) do
-      if win ~= panel_win then
-        vim.api.nvim_set_current_win(win)
-        break
-      end
+    if not M.focus_other_window() then
+      return
     end
     require('designate.source').open_path(row.path)
     if stay and M.is_open() then
@@ -241,8 +265,8 @@ function M.jump(stay)
     return
   end
 
-  -- Reuse any window already showing the buffer; otherwise take the window the
-  -- panel was opened from, falling back to any non-panel window.
+  -- Reuse any window already showing the buffer, otherwise take any window
+  -- that is not the panel — splitting one off if the panel is all that is left.
   local target_win
   for _, win in ipairs(vim.api.nvim_list_wins()) do
     if win ~= state.win and vim.api.nvim_win_get_buf(win) == a.buf then
@@ -251,15 +275,10 @@ function M.jump(stay)
     end
   end
   if not target_win then
-    for _, win in ipairs(vim.api.nvim_list_wins()) do
-      if win ~= state.win then
-        target_win = win
-        break
-      end
+    if not M.focus_other_window() then
+      return
     end
-  end
-  if not target_win then
-    return
+    target_win = vim.api.nvim_get_current_win()
   end
 
   vim.api.nvim_win_set_buf(target_win, a.buf)
@@ -364,12 +383,19 @@ function M.toggle()
   end
 end
 
+local subscribed = false
+
 function M.setup(cfg)
   config = cfg
-  session.on_change(function()
-    -- Coalesce bursts of mutations into one repaint.
-    vim.schedule(M.refresh)
-  end)
+  -- setup() may be called again when a config is reloaded; subscribe only once
+  -- so the panel does not repaint N times per change.
+  if not subscribed then
+    subscribed = true
+    session.on_change(function()
+      -- Coalesce bursts of mutations into one repaint.
+      vim.schedule(M.refresh)
+    end)
+  end
 end
 
 return M
