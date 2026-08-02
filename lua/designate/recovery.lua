@@ -21,6 +21,7 @@ local uv = vim.uv or vim.loop
 local config
 local timer = nil
 local restoring = false
+local generation = 0
 
 local function dir()
   return (config and config.recovery.dir)
@@ -125,6 +126,8 @@ function M.write()
 end
 
 function M.discard()
+  -- A write queued before the user declined must not resurrect the journal.
+  generation = generation + 1
   if vim.fn.filereadable(M.path()) == 1 then
     vim.fn.delete(M.path())
   end
@@ -134,10 +137,18 @@ local function enabled()
   return config ~= nil and config.recovery.enabled
 end
 
+-- Stopping the timer is not enough to cancel a pending write: the timer fires
+-- on the libuv loop and can only touch the journal from `vim.schedule`, so by
+-- the time the timer is stopped the write may already be queued and beyond
+-- recall. Every write carries the generation it was scheduled in, and anything
+-- that supersedes it bumps the generation, so a stale write is dropped when it
+-- finally runs rather than clobbering whatever the journal holds by then.
 local function schedule_write()
   if restoring or not enabled() then
     return
   end
+  generation = generation + 1
+  local seq = generation
   if timer then
     timer:stop()
     timer:close()
@@ -150,6 +161,9 @@ local function schedule_write()
       timer = nil
     end
     vim.schedule(function()
+      if seq ~= generation then
+        return
+      end
       pcall(M.write)
     end)
   end)
@@ -157,6 +171,7 @@ end
 
 --- Flush any pending write immediately.
 function M.flush()
+  generation = generation + 1
   if timer then
     timer:stop()
     timer:close()
@@ -478,13 +493,20 @@ function M.setup(cfg)
   })
 
   if config.recovery.prompt_on_start then
-    vim.api.nvim_create_autocmd('VimEnter', {
-      group = augroup,
-      once = true,
-      callback = function()
-        vim.schedule(M.prompt)
-      end,
-    })
+    -- A lazy-loaded plugin is set up long after VimEnter has fired, and a
+    -- VimEnter autocmd registered then never runs — which would leave recovery
+    -- silently dead for exactly the people who load on a keypress. Ask now.
+    if vim.v.vim_did_enter == 1 then
+      vim.schedule(M.prompt)
+    else
+      vim.api.nvim_create_autocmd('VimEnter', {
+        group = augroup,
+        once = true,
+        callback = function()
+          vim.schedule(M.prompt)
+        end,
+      })
+    end
   end
 end
 

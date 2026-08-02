@@ -471,6 +471,48 @@ check('no journal means the prompt never appears', function()
   eq(asked, false, 'not asked')
 end)
 
+check('a write queued before a flush cannot clobber the journal afterwards', function()
+  reset()
+  local buf = open(write_file({ 'local a = 1' }))
+  session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'x' })
+  flush()
+  -- stash() clears the session — queueing a debounced write — and then puts the
+  -- journal back by hand. That write fires a turn later, on an empty session,
+  -- and must not take the restored journal down with it.
+  stash()
+  vim.wait(50)
+
+  eq(vim.fn.filereadable(recovery.path()), 1, 'journal survived the stale write')
+end)
+
+check('setting up after startup still offers the journal', function()
+  reset()
+  local buf = open(write_file({ 'local a = 1' }))
+  session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'x' })
+  flush()
+  stash()
+
+  -- A lazy-loaded plugin is set up long after VimEnter, so a VimEnter autocmd
+  -- registered at that point would never fire.
+  eq(vim.v.vim_did_enter, 1, 'startup is already over')
+  local asked = false
+  local original = vim.ui.select
+  vim.ui.select = function(_, _, on_choice)
+    asked = true
+    on_choice('Discard')
+  end
+  local cfg = vim.deepcopy(designate.config)
+  cfg.recovery.prompt_on_start = true
+  recovery.setup(cfg)
+  vim.wait(2000, function()
+    return asked
+  end)
+  vim.ui.select = original
+  recovery.setup(designate.config) -- restore the spec's own config
+
+  eq(asked, true, 'asked anyway')
+end)
+
 -- Source-backed targets ------------------------------------------------------
 
 check('a source-backed target is restored through the source contract', function()
