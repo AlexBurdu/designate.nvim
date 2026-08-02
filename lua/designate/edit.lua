@@ -90,17 +90,28 @@ function M.toggle_field()
 end
 
 function M.cancel()
-  local win = state.win
+  local win, buf = state.win, state.buf
   state.win, state.buf, state.draft, state.field, state.on_save = nil, nil, nil, nil, nil
   if win and vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_win_close(win, true)
   end
+  -- The buffer does not wipe itself on close (see `open`), so retire it here,
+  -- outside the `WinClosed` callback where deleting it would be refused.
+  if buf and vim.api.nvim_buf_is_valid(buf) then
+    vim.api.nvim_buf_delete(buf, { force = true })
+  end
 end
 
-function M.save()
+--- @param opts table|nil `{ defer_close = boolean }` — see the `BufWriteCmd` below.
+function M.save(opts)
   capture()
   local draft, on_save = state.draft, state.on_save
-  M.cancel()
+  if opts and opts.defer_close then
+    vim.bo[state.buf].modified = false
+    vim.schedule(M.cancel)
+  else
+    M.cancel()
+  end
   if on_save then
     on_save(draft)
   end
@@ -119,10 +130,13 @@ local function setup_keymaps(buf)
   map({ 'n', 'i' }, '<Tab>', M.toggle_field, 'Designate: switch field')
 
   -- `:w` saves, so muscle memory works and no swap/write is ever attempted.
+  -- The float is closed a tick later rather than here: `:wq` runs its quit the
+  -- moment this returns, and with the float already gone that quit would take
+  -- one of the user's own windows with it.
   vim.api.nvim_create_autocmd('BufWriteCmd', {
     buffer = buf,
     callback = function()
-      M.save()
+      M.save({ defer_close = true })
     end,
   })
 end
@@ -140,7 +154,12 @@ local function open(opts)
   state.on_save = opts.on_save
 
   state.buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[state.buf].bufhidden = 'wipe'
+  -- Not 'wipe': wiping a modified buffer is exactly what raises E37, so with
+  -- an unsaved draft every ordinary way out of the float — `:q`, `:close`,
+  -- `<C-w>c`, a quit mapping — fails, and nothing points at `q` as the escape.
+  -- Since `q` already discards the draft without ceremony, the flag guards
+  -- nothing here. Hide instead, and delete the buffer ourselves on close.
+  vim.bo[state.buf].bufhidden = 'hide'
   vim.bo[state.buf].swapfile = false
   vim.bo[state.buf].buftype = 'acwrite'
   vim.api.nvim_buf_set_name(state.buf, 'designate://edit')
@@ -174,7 +193,21 @@ local function open(opts)
     pattern = tostring(state.win),
     once = true,
     callback = function()
-      state.win, state.buf = nil, nil
+      -- The window can also be closed out from under us by `:q`, `:close` or a
+      -- layout change, which must leave no half-open editor and no orphaned
+      -- buffer behind.
+      local dead = state.buf
+      state.win, state.buf, state.draft, state.field, state.on_save = nil, nil, nil, nil, nil
+      -- Immediately, not on the next tick: the buffer holds a fixed name, and
+      -- reopening the editor in the same tick would collide with a corpse.
+      -- Deleting from inside `WinClosed` can be refused, so fall back.
+      if dead and not pcall(vim.api.nvim_buf_delete, dead, { force = true }) then
+        vim.schedule(function()
+          if vim.api.nvim_buf_is_valid(dead) then
+            vim.api.nvim_buf_delete(dead, { force = true })
+          end
+        end)
+      end
     end,
   })
 

@@ -177,6 +177,72 @@ check('opening the editor twice does not leave the first float behind', function
   edit.cancel()
 end)
 
+-- Getting out of the float ----------------------------------------------------
+--
+-- The buffer is 'acwrite' so that `:w` reaches our BufWriteCmd, which means an
+-- unsaved draft can make ordinary window commands fail with E37. `q` discards
+-- the draft without ceremony, so every other way out must be allowed to as well
+-- rather than trapping the user in the float.
+
+--- Assert the draft is genuinely unsaved, so these checks cannot pass vacuously.
+local function assert_dirty()
+  eq(vim.bo[editor_buf()].modified, true, 'draft is unsaved')
+end
+
+for _, cmd in ipairs({ 'quit', 'close' }) do
+  check((':%s closes a float holding an unsaved draft'):format(cmd), function()
+    local buf = fixture({ 'local x = 1' })
+    edit.compose(buf, { 0, 0, 0, 5 }, 'comment')
+    type_lines({ 'unsaved' })
+    assert_dirty()
+
+    local ok, err = pcall(vim.cmd, cmd)
+    eq(ok, true, ('%s failed: %s'):format(cmd, err))
+    eq(edit.is_open(), false, 'float closed')
+    eq(session.count(), 0, 'nothing created, as with q')
+  end)
+end
+
+check('a closed float leaves no buffer behind to collide with the next one', function()
+  local buf = fixture({ 'local x = 1' })
+  edit.compose(buf, { 0, 0, 0, 5 }, 'comment')
+  type_lines({ 'unsaved' })
+  vim.cmd('quit')
+
+  -- Same tick: the buffer carries a fixed name, so a lingering corpse would
+  -- make this raise E95 rather than merely leak.
+  edit.compose(buf, { 0, 0, 0, 5 }, 'comment')
+  eq(edit.is_open(), true, 'editor reopened')
+  edit.cancel()
+
+  local found = 0
+  for _, b in ipairs(vim.api.nvim_list_bufs()) do
+    if vim.api.nvim_buf_get_name(b):match('designate://edit$') then
+      found = found + 1
+    end
+  end
+  eq(found, 0, 'no editor buffers remain')
+end)
+
+check(':wq saves and takes only the float with it', function()
+  local buf = fixture({ 'local x = 1' })
+  vim.cmd('split')
+  local before = #vim.api.nvim_list_wins()
+
+  edit.compose(buf, { 0, 0, 0, 5 }, 'comment')
+  type_lines({ 'saved by wq' })
+  local ok, err = pcall(vim.cmd, 'wq')
+  eq(ok, true, ('wq failed: %s'):format(err))
+  vim.wait(20)
+
+  eq(edit.is_open(), false, 'float closed')
+  eq(session.list(buf)[1].body, 'saved by wq', 'draft saved')
+  -- The float must outlive its own write: if it closed inside the BufWriteCmd,
+  -- the quit half of `:wq` would land on one of the user's windows instead.
+  eq(#vim.api.nvim_list_wins(), before, 'no window of the user\'s was closed')
+  vim.cmd('only')
+end)
+
 print(('\n%d passed, %d failed'):format(passed, failed))
 if failed > 0 then
   vim.cmd('cquit 1')

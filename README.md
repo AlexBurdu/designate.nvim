@@ -58,9 +58,29 @@ CLI on `PATH`; nothing else has dependencies.
 
 Annotations show as a range highlight, a gutter sign, and end-of-line virtual text. Rest
 the cursor on one and a float shows the full body (`CursorHold`, so it honours
-`updatetime`). The panel lists everything in the session grouped by file; `<Tab>` switches
-it between the annotation list and the changelist's file list, `<CR>` jumps, `e` edits and
-`d` removes.
+`updatetime`).
+
+Writing an annotation opens a floating scratch buffer:
+
+| Key | |
+|---|---|
+| `<C-s>` | save and close (also works from insert mode) |
+| `:w` | save and close |
+| `q` / `<C-c>` | discard |
+| `:q` | discard — as do `:close` and any quit mapping |
+| `<Tab>` | switch between the proposed text and the note, for `insert` and `substitute` |
+
+The panel lists everything in the session grouped by file:
+
+| Key | |
+|---|---|
+| `<CR>` | jump to the annotation |
+| `o` | open it but keep the cursor in the panel |
+| `<Tab>` | switch between the annotation list and the changelist's file list |
+| `e` | edit the annotation |
+| `d` / `x` | remove it |
+| `R` | refresh |
+| `q` | close the panel |
 
 ### Kinds
 
