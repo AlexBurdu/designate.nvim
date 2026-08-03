@@ -378,6 +378,12 @@ by `:bd`, by a picker, by `bufhidden=wipe` — is still journalled and still com
 back on its own line. The journal is deleted only because the session is empty,
 never because an annotation could not be written down.
 
+Buffers a plugin owns are journalled too. An `oil://` listing or a `fugitive://`
+object is not a readable file, but `:edit` reopens it through the autocmd its
+owner registered, and that is the only thing recovery needs. The exception is
+`term://`: reopening a terminal would run its command again, so annotations
+made in one are not journalled.
+
 Extmarks cannot be serialized, so the journal records each annotation's position
 *plus the text it was anchored to*, and restore searches for that text near the
 saved line, the way `patch` applies a hunk with an offset:
