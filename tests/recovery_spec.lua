@@ -139,8 +139,11 @@ check('an annotation whose buffer was wiped does not stop the journal', function
   flush()
   local data = recovery.read()
   eq(data ~= nil, true, 'journal still written')
-  eq(#data.entries, 1, 'the surviving annotation is journalled')
-  eq(data.entries[1].body, 'still here', 'the right one')
+  -- Both: a closed buffer says nothing about whether its annotation is wanted.
+  eq(#data.entries, 2, 'neither annotation is dropped')
+  local bodies = vim.tbl_map(function(e) return e.body end, data.entries)
+  table.sort(bodies)
+  eq(bodies, { 'buffer will be wiped', 'still here' }, 'both journalled')
 end)
 
 check('the journal is readable only by its owner', function()
@@ -591,6 +594,70 @@ check('the journal is keyed on the checkout, not the working directory', functio
   vim.fn.chdir(cwd)
   designate.setup(opts)
   eq(recovery.path(), from_root, 'back where we started')
+end)
+
+-- Buffers that go away --------------------------------------------------------
+--
+-- An annotation outlives its buffer: `:bd`, a picker, `bufhidden=wipe`. The
+-- annotation is still in the session and still the user's work, and exit is
+-- exactly when buffers are least likely to still be there.
+
+check('an annotation whose buffer was wiped is still journalled', function()
+  reset()
+  local path = write_file({ 'local a = 1', 'return a' })
+  local buf = open(path)
+  session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'do not lose me' })
+  flush()
+
+  vim.cmd('enew')
+  vim.api.nvim_buf_delete(buf, { force = true })
+  eq(session.count(), 1, 'the annotation outlives the buffer')
+
+  -- What VimLeavePre does on the way out.
+  flush()
+  eq(vim.fn.filereadable(recovery.path()), 1, 'journal survives the wipe')
+
+  local data = recovery.read()
+  eq(#data.entries, 1, 'the annotation is in it')
+  -- `:p` on both sides: nvim resolves symlinked temp dirs when it names a
+  -- buffer, and the comparison is about which file, not how it is spelled.
+  eq(vim.fn.resolve(data.entries[1].target.path), vim.fn.resolve(path),
+    'named by the file it was made in')
+  eq(data.entries[1].srow, 0, 'and by the line it was written about')
+  eq(data.entries[1].orphaned, nil, 'a closed buffer is not a lost anchor')
+
+  stash()
+  open(path)
+  restore()
+  eq(#annotations(), 1, 'and it comes back')
+  eq(annotations()[1].body, 'do not lose me', 'with its body')
+  eq(annotations()[1].status, nil, 'on its own line, not orphaned')
+end)
+
+check('work that could not be journalled never deletes the journal', function()
+  reset()
+  local buf = open(write_file({ 'local a = 1' }))
+  session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'journalled' })
+  flush()
+  eq(vim.fn.filereadable(recovery.path()), 1, 'journal written')
+
+  -- A scratch buffer has no file to restore from, so nothing about this
+  -- annotation can be written down. That is a gap in what we can protect, not
+  -- a signal that the session is finished with.
+  local scratch = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { 'unsaved' })
+  session.add(scratch, { 0, 0, 0, 7 }, 'comment', { body = 'undescribable' })
+
+  session.remove(annotations()[1].id)
+  eq(#recovery.snapshot().entries, 0, 'nothing left that can be described')
+
+  flush()
+  eq(session.count(), 1, 'the session still holds work')
+  eq(vim.fn.filereadable(recovery.path()), 1, 'so the journal stays')
+
+  session.clear()
+  flush()
+  eq(vim.fn.filereadable(recovery.path()), 0, 'an empty session does clear it')
 end)
 
 -- Source-backed targets ------------------------------------------------------

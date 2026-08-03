@@ -57,18 +57,22 @@ end
 -- Writing --------------------------------------------------------------------
 
 --- How to find this buffer's content again after a restart.
-local function descriptor(buf)
-  -- An annotation outlives the buffer it was anchored in, and querying a wiped
-  -- buffer raises — which would abort the whole snapshot and quietly stop
-  -- journalling every other annotation in the session.
-  if not vim.api.nvim_buf_is_valid(buf) then
-    return nil
-  end
-
+---
+--- `file` is the name the annotation recorded when it was made. An annotation
+--- outlives the buffer it was anchored in — `:bd`, a picker, `bufhidden=wipe`
+--- — and a wiped buffer cannot be asked for its name, so the live lookup is
+--- the fallback for the recorded name and not the other way round. Backwards,
+--- the exit that wipes buffers is the exit that journals nothing: the one exit
+--- the journal exists for.
+local function descriptor(buf, file)
   local target = session.target(buf)
 
-  local name = vim.api.nvim_buf_get_name(buf)
-  if name ~= '' and not name:match('^designate://') and vim.fn.filereadable(name) == 1 then
+  local name = file
+  if not name and vim.api.nvim_buf_is_valid(buf) then
+    name = vim.api.nvim_buf_get_name(buf)
+  end
+  if name and name ~= '' and not name:match('^designate://')
+    and vim.fn.filereadable(name) == 1 then
     return { kind = 'file', path = name }
   end
 
@@ -105,11 +109,19 @@ function M.snapshot()
 
   for _, a in ipairs(session.all()) do
     if descriptors[a.buf] == nil then
-      descriptors[a.buf] = descriptor(a.buf) or false
+      descriptors[a.buf] = descriptor(a.buf, a.file) or false
     end
     local d = descriptors[a.buf]
     if d then
       local srow, scol, erow, ecol = session.position(a)
+      if srow == nil and a.status ~= 'orphaned' then
+        -- The extmark is unreadable but the annotation was never orphaned, so
+        -- its buffer was closed rather than its code deleted. Journal where it
+        -- last sat: on restore the anchor text is searched for from there, the
+        -- same as for any other annotation, instead of coming back detached
+        -- from the line it was written about.
+        srow, scol, erow, ecol = session.last_position(a)
+      end
       table.insert(entries, {
         target = d,
         kind = a.kind,
@@ -132,8 +144,12 @@ function M.snapshot()
 end
 
 function M.write()
-  local data = M.snapshot()
-  if #data.entries == 0 then
+  -- An empty session is the only thing that means the work is finished, and it
+  -- is asked of the session directly. A snapshot that came back empty says
+  -- something quite different — that annotations exist which we could not
+  -- describe well enough to restore — and treating the two as the same is how
+  -- a gap in coverage turns into the loss the journal is here to prevent.
+  if session.count() == 0 then
     -- The journal never outlives the work it protects — but only our own work.
     -- Every nvim exit runs this, and a second editor opened in the same project
     -- has an empty session through no fault of the journal; deleting one it was
@@ -142,6 +158,14 @@ function M.write()
     if owns_journal then
       M.discard()
     end
+    return
+  end
+
+  local data = M.snapshot()
+  if #data.entries == 0 then
+    -- Nothing worth writing, and whatever is already on disk describes more of
+    -- this session than we can right now. Leave it: a journal that is behind
+    -- beats no journal at all.
     return
   end
   vim.fn.mkdir(dir(), 'p')

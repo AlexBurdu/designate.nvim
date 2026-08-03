@@ -46,6 +46,19 @@ local function capture_anchor_text(buf, srow, scol, erow, ecol)
   return lines[1]:sub(1, 200)
 end
 
+-- The file an annotation is made in, remembered now rather than looked up
+-- later. A buffer can be wiped — `:bd`, a picker, `bufhidden=wipe` — while the
+-- annotation on it lives on in the session, and a dead buffer cannot be asked
+-- for its name. The journal needs that name at exit, which is precisely when
+-- the buffer is least likely to still be around to give it.
+local function file_of(buf)
+  local ok, name = pcall(vim.api.nvim_buf_get_name, buf)
+  if not ok or name == '' or name:match('^designate://') then
+    return nil
+  end
+  return name
+end
+
 --- Register a buffer as a reviewable target.
 --- @param buf integer
 --- @param target table `{ source = string, path = string, meta = table|nil }`
@@ -60,10 +73,11 @@ function M.target(buf)
   if existing then
     return existing
   end
-  local name = vim.api.nvim_buf_get_name(buf)
+  -- Synthesised on demand, so it may be asked for after the buffer is gone.
+  local name = file_of(buf)
   return {
     source = 'buffers',
-    path = name ~= '' and vim.fn.fnamemodify(name, ':.') or '[No Name]',
+    path = name and vim.fn.fnamemodify(name, ':.') or '[No Name]',
     meta = nil,
   }
 end
@@ -124,6 +138,7 @@ function M.add(buf, range, kind, opts)
     body = opts.body or '',
     replacement = opts.replacement,
     anchor_text = capture_anchor_text(buf, srow, scol, erow, ecol),
+    file = file_of(buf),
   }
   state.annotations[id] = annotation
   notify(buf)
@@ -156,6 +171,7 @@ function M.restore(buf, range, kind, opts)
     body = opts.body or '',
     replacement = opts.replacement,
     anchor_text = opts.anchor_text or '',
+    file = file_of(buf),
     status = opts.status,
   }
   notify(buf)
@@ -228,7 +244,20 @@ function M.position(a)
     return nil
   end
   local srow, scol, details = mark[1], mark[2], mark[3] or {}
+  a.last = { srow, scol, details.end_row or srow, details.end_col or scol }
   return srow, scol, details.end_row or srow, details.end_col or scol
+end
+
+--- Where the annotation was last seen, for when its extmark can no longer be
+--- read. A wiped buffer takes its extmarks with it, but the annotation is
+--- still about the same code; remembering where it sat lets recovery put it
+--- back there rather than write it off as an orphan whose code was lost.
+function M.last_position(a)
+  local last = a.last
+  if not last then
+    return nil
+  end
+  return last[1], last[2], last[3], last[4]
 end
 
 local function sort_by_position(list)
