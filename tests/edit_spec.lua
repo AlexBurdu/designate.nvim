@@ -179,49 +179,105 @@ end)
 
 -- Getting out of the float ----------------------------------------------------
 --
--- The buffer is 'acwrite' so that `:w` reaches our BufWriteCmd, which means an
--- unsaved draft can make ordinary window commands fail with E37. `q` discards
--- the draft without ceremony, so every other way out must be allowed to as well
--- rather than trapping the user in the float.
+-- `:q` refuses to abandon an unsaved draft, which only works if the buffer's
+-- 'modified' flag tells the truth: loading a field into the buffer sets it, so
+-- an untouched float would otherwise refuse to close before anything was typed.
 
---- Assert the draft is genuinely unsaved, so these checks cannot pass vacuously.
-local function assert_dirty()
-  eq(vim.bo[editor_buf()].modified, true, 'draft is unsaved')
+local function dirty()
+  return vim.bo[editor_buf()].modified
 end
 
 for _, cmd in ipairs({ 'quit', 'close' }) do
-  check((':%s closes a float holding an unsaved draft'):format(cmd), function()
+  check((':%s closes an untouched float'):format(cmd), function()
     local buf = fixture({ 'local x = 1' })
     edit.compose(buf, { 0, 0, 0, 5 }, 'comment')
-    type_lines({ 'unsaved' })
-    assert_dirty()
+    eq(dirty(), false, 'nothing typed, so nothing to save')
 
     local ok, err = pcall(vim.cmd, cmd)
     eq(ok, true, ('%s failed: %s'):format(cmd, err))
     eq(edit.is_open(), false, 'float closed')
-    eq(session.count(), 0, 'nothing created, as with q')
+    eq(session.count(), 0, 'nothing created')
   end)
 end
 
-check('a closed float leaves no buffer behind to collide with the next one', function()
+check(':q refuses to throw away a draft', function()
   local buf = fixture({ 'local x = 1' })
   edit.compose(buf, { 0, 0, 0, 5 }, 'comment')
-  type_lines({ 'unsaved' })
-  vim.cmd('quit')
+  type_lines({ 'worth keeping' })
+  eq(dirty(), true, 'draft is unsaved')
 
-  -- Same tick: the buffer carries a fixed name, so a lingering corpse would
-  -- make this raise E95 rather than merely leak.
-  edit.compose(buf, { 0, 0, 0, 5 }, 'comment')
-  eq(edit.is_open(), true, 'editor reopened')
+  local ok = pcall(vim.cmd, 'quit')
+  eq(ok, false, ':q was refused')
+  eq(edit.is_open(), true, 'float still open with the draft in it')
+  eq(vim.api.nvim_buf_get_lines(editor_buf(), 0, -1, false), { 'worth keeping' }, 'text intact')
+
   edit.cancel()
+end)
 
-  local found = 0
-  for _, b in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.api.nvim_buf_get_name(b):match('designate://edit$') then
-      found = found + 1
-    end
-  end
-  eq(found, 0, 'no editor buffers remain')
+check('q and :q! discard a draft on purpose', function()
+  local buf = fixture({ 'local x = 1' })
+
+  edit.compose(buf, { 0, 0, 0, 5 }, 'comment')
+  type_lines({ 'discarded' })
+  edit.cancel() -- what `q` and `<C-c>` are bound to
+  eq(edit.is_open(), false, 'q closed it despite the draft')
+
+  edit.compose(buf, { 0, 0, 0, 5 }, 'comment')
+  type_lines({ 'discarded' })
+  local ok, err = pcall(vim.cmd, 'quit!')
+  eq(ok, true, (':q! failed: %s'):format(err))
+  eq(edit.is_open(), false, ':q! closed it')
+  eq(session.count(), 0, 'nothing created either way')
+end)
+
+check('reopening an annotation and changing nothing closes on the first try', function()
+  local buf = fixture({ 'local x = 1' })
+  local a = session.add(buf, { 0, 6, 0, 7 }, 'comment', { body = 'already written' })
+  edit.edit(a)
+  eq(dirty(), false, 'prefilled text is not a change')
+
+  local ok, err = pcall(vim.cmd, 'quit')
+  eq(ok, true, (':q failed: %s'):format(err))
+  eq(session.get(a.id).body, 'already written', 'annotation untouched')
+end)
+
+check('an edit to the field that is swapped out still blocks the quit', function()
+  local buf = fixture({ 'return a + b' })
+  edit.compose(buf, { 0, 7, 0, 12 }, 'substitute')
+  type_lines({ 'a - b' })
+  edit.toggle_field()
+
+  -- The note on screen is empty and unchanged, but the replacement behind it is
+  -- real work; the buffer's own flag cannot see that.
+  eq(dirty(), true, 'still holding unsaved work')
+  eq(pcall(vim.cmd, 'quit'), false, ':q was refused')
+  edit.cancel()
+end)
+
+check('Tab alone does not make a float look unsaved', function()
+  local buf = fixture({ 'return a + b' })
+  edit.compose(buf, { 0, 7, 0, 12 }, 'substitute')
+  edit.toggle_field()
+  edit.toggle_field()
+  eq(dirty(), false, 'switching fields is not editing')
+  local ok, err = pcall(vim.cmd, 'quit')
+  eq(ok, true, (':q failed: %s'):format(err))
+end)
+
+check('taking an edit back makes the float closable again', function()
+  local buf = fixture({ 'local x = 1' })
+  local a = session.add(buf, { 0, 6, 0, 7 }, 'comment', { body = 'original' })
+  edit.edit(a)
+  type_lines({ 'changed' })
+  eq(dirty(), true, 'edited')
+
+  type_lines({ 'original' })
+  -- Undoing fires this for real; the API write above does not.
+  vim.api.nvim_exec_autocmds('TextChanged', { buffer = editor_buf() })
+  eq(dirty(), false, 'back to what it was')
+
+  local ok, err = pcall(vim.cmd, 'quit')
+  eq(ok, true, (':q failed: %s'):format(err))
 end)
 
 check(':wq saves and takes only the float with it', function()

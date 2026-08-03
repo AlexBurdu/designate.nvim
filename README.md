@@ -67,8 +67,12 @@ Writing an annotation opens a floating scratch buffer:
 | `<C-s>` | save and close (also works from insert mode) |
 | `:w` | save and close |
 | `q` / `<C-c>` | discard |
-| `:q` | discard — as do `:close` and any quit mapping |
+| `:q` | close, but only with nothing left unsaved — `:q!` discards |
 | `<Tab>` | switch between the proposed text and the note, for `insert` and `substitute` |
+
+An untouched float closes on the first `:q`, and so does one you reopened and left
+alone. Type something and `:q` refuses, the way it would over any unwritten buffer;
+that holds for text in the field `<Tab>` has swapped out of sight too.
 
 The panel lists everything in the session grouped by file:
 

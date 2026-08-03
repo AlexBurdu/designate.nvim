@@ -25,6 +25,7 @@ local state = {
   win = nil,
   buf = nil,
   draft = nil,       -- { body = string, replacement = string }
+  original = nil,    -- the draft as opened, to tell edits from an untouched float
   field = nil,       -- which field the buffer currently holds
   kind = nil,
   source_ft = nil,   -- filetype of the annotated buffer, for the proposal
@@ -69,12 +70,35 @@ local function capture()
   state.draft[state.field] = vim.trim(table.concat(lines, '\n'))
 end
 
+--- Has anything been written that saving would keep?
+---
+--- Not the same question as the buffer's own 'modified' flag, which goes up the
+--- moment a field is loaded into it and knows nothing about the field that is
+--- currently swapped out — an edit to the replacement is still unsaved work
+--- while the note is on screen.
+local function is_dirty()
+  if not state.original or not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then
+    return false
+  end
+  local shown = vim.trim(table.concat(vim.api.nvim_buf_get_lines(state.buf, 0, -1, false), '\n'))
+  for _, field in ipairs({ 'body', 'replacement' }) do
+    local text = field == state.field and shown or (state.draft[field] or '')
+    if text ~= (state.original[field] or '') then
+      return true
+    end
+  end
+  return false
+end
+
 --- Load `field` from the draft into the buffer.
 local function load_field(field)
   state.field = field
   local text = state.draft[field] or ''
   vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, vim.split(text, '\n', { plain = true }))
   vim.bo[state.buf].filetype = filetype_for(field)
+  -- Filling the buffer marks it modified even when nothing was typed, which
+  -- would make an untouched float refuse to close. Restate the truth.
+  vim.bo[state.buf].modified = is_dirty()
   if M.is_open() then
     vim.api.nvim_win_set_config(state.win, { title = title(), title_pos = 'center' })
   end
@@ -89,16 +113,14 @@ function M.toggle_field()
   load_field(state.field == primary and secondary or primary)
 end
 
+--- Close the float, discarding whatever is in it.
 function M.cancel()
-  local win, buf = state.win, state.buf
-  state.win, state.buf, state.draft, state.field, state.on_save = nil, nil, nil, nil, nil
+  local win = state.win
+  state.win, state.buf, state.draft, state.original, state.field, state.on_save =
+    nil, nil, nil, nil, nil, nil
   if win and vim.api.nvim_win_is_valid(win) then
+    -- Forced: `q` and `<C-c>` mean it, whatever the draft holds.
     vim.api.nvim_win_close(win, true)
-  end
-  -- The buffer does not wipe itself on close (see `open`), so retire it here,
-  -- outside the `WinClosed` callback where deleting it would be refused.
-  if buf and vim.api.nvim_buf_is_valid(buf) then
-    vim.api.nvim_buf_delete(buf, { force = true })
   end
 end
 
@@ -139,6 +161,16 @@ local function setup_keymaps(buf)
       M.save({ defer_close = true })
     end,
   })
+
+  -- Typing sets 'modified' on its own; this exists for the way back, so that
+  -- undoing an edit away, or clearing a field that was never filled in, leaves
+  -- a float that closes without an argument.
+  vim.api.nvim_create_autocmd({ 'TextChanged', 'TextChangedI' }, {
+    buffer = buf,
+    callback = function()
+      vim.bo[buf].modified = is_dirty()
+    end,
+  })
 end
 
 --- Open the editor.
@@ -150,16 +182,16 @@ local function open(opts)
 
   state.kind = opts.kind
   state.draft = { body = opts.draft.body or '', replacement = opts.draft.replacement or '' }
+  state.original = vim.deepcopy(state.draft)
   state.source_ft = opts.source_ft
   state.on_save = opts.on_save
 
   state.buf = vim.api.nvim_create_buf(false, true)
-  -- Not 'wipe': wiping a modified buffer is exactly what raises E37, so with
-  -- an unsaved draft every ordinary way out of the float — `:q`, `:close`,
-  -- `<C-w>c`, a quit mapping — fails, and nothing points at `q` as the escape.
-  -- Since `q` already discards the draft without ceremony, the flag guards
-  -- nothing here. Hide instead, and delete the buffer ourselves on close.
-  vim.bo[state.buf].bufhidden = 'hide'
+  -- 'wipe' is what makes `:q` refuse to abandon an unsaved draft: closing the
+  -- window would take a modified buffer with it. That guard is only worth
+  -- anything if the flag is honest, which is what `is_dirty` is for — an
+  -- untouched float must close on the first try.
+  vim.bo[state.buf].bufhidden = 'wipe'
   vim.bo[state.buf].swapfile = false
   vim.bo[state.buf].buftype = 'acwrite'
   vim.api.nvim_buf_set_name(state.buf, 'designate://edit')
@@ -194,20 +226,9 @@ local function open(opts)
     once = true,
     callback = function()
       -- The window can also be closed out from under us by `:q`, `:close` or a
-      -- layout change, which must leave no half-open editor and no orphaned
-      -- buffer behind.
-      local dead = state.buf
-      state.win, state.buf, state.draft, state.field, state.on_save = nil, nil, nil, nil, nil
-      -- Immediately, not on the next tick: the buffer holds a fixed name, and
-      -- reopening the editor in the same tick would collide with a corpse.
-      -- Deleting from inside `WinClosed` can be refused, so fall back.
-      if dead and not pcall(vim.api.nvim_buf_delete, dead, { force = true }) then
-        vim.schedule(function()
-          if vim.api.nvim_buf_is_valid(dead) then
-            vim.api.nvim_buf_delete(dead, { force = true })
-          end
-        end)
-      end
+      -- layout change, which must leave no half-open editor behind.
+      state.win, state.buf, state.draft, state.original, state.field, state.on_save =
+        nil, nil, nil, nil, nil, nil
     end,
   })
 
