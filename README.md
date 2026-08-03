@@ -2,9 +2,9 @@
 
 Review code in Neovim without writing a single byte into it.
 
-Annotations are anchored to **extmarks**, not to line numbers and not to markup in the
-buffer text. Annotated source still compiles, `git diff` stays empty, and comments follow
-the code as you edit around them.
+Annotations are anchored to **extmarks**, not to line numbers and not to markup
+in the buffer text. Annotated source still compiles, `git diff` stays empty, and
+comments follow the code as you edit around them.
 
 Two symmetric extension points:
 
@@ -16,8 +16,9 @@ Two symmetric extension points:
  <your own>
 ```
 
-Review output **never** goes back to the system the code came from. GitHub is *a source*,
-not a destination: your comments go to the sinks you register, or to the clipboard.
+Review output **never** goes back to the system the code came from. GitHub is *a
+source*, not a destination: your comments go to the sinks you register, or to
+the clipboard.
 
 ## Install
 
@@ -32,8 +33,8 @@ lazy.nvim:
 }
 ```
 
-Requires Neovim 0.10+. The `github` source additionally needs the [`gh`](https://cli.github.com)
-CLI on `PATH`; nothing else has dependencies.
+Requires Neovim 0.10+. The `github` source additionally needs the
+[`gh`](https://cli.github.com) CLI on `PATH`; nothing else has dependencies.
 
 ## Use
 
@@ -56,9 +57,9 @@ CLI on `PATH`; nothing else has dependencies.
 | `:DesignateHarvest[!] [sink]` | send annotations to a sink (`!` = current buffer only; accepts a range) |
 | `:DesignateClear` | drop every annotation in the session |
 
-Annotations show as a range highlight, a gutter sign, and end-of-line virtual text. Rest
-the cursor on one and a float shows the full body (`CursorHold`, so it honours
-`updatetime`).
+Annotations show as a range highlight, a gutter sign, and end-of-line virtual
+text. Rest the cursor on one and a float shows the full body (`CursorHold`, so
+it honours `updatetime`).
 
 Writing an annotation opens a floating scratch buffer:
 
@@ -70,9 +71,9 @@ Writing an annotation opens a floating scratch buffer:
 | `:q` | close, but only with nothing left unsaved — `:q!` discards |
 | `<Tab>` | switch between the proposed text and the note, for `insert` and `substitute` |
 
-An untouched float closes on the first `:q`, and so does one you reopened and left
-alone. Type something and `:q` refuses, the way it would over any unwritten buffer;
-that holds for text in the field `<Tab>` has swapped out of sight too.
+An untouched float closes on the first `:q`, and so does one you reopened and
+left alone. Type something and `:q` refuses, the way it would over any unwritten
+buffer; that holds for text in the field `<Tab>` has swapped out of sight too.
 
 The panel lists everything in the session grouped by file:
 
@@ -110,10 +111,10 @@ Two-sided items open in a native diff split — `]c` / `[c` hunk navigation, no
 
 ### Harvesting
 
-`:DesignateHarvest` collects the session's annotations, hands them to a sink, and — only
-if the sink confirms — drops them from the session. There is nothing in your buffer to
-strip, so **harvest never modifies a byte of your files**. A sink that returns `false` or
-raises leaves the session exactly as it was.
+`:DesignateHarvest` collects the session's annotations, hands them to a sink,
+and — only if the sink confirms — drops them from the session. There is nothing
+in your buffer to strip, so **harvest never modifies a byte of your files**. A
+sink that returns `false` or raises leaves the session exactly as it was.
 
 The default `clipboard` sink yanks to `+`:
 
@@ -127,9 +128,10 @@ lua/designate/panel.lua:216
 
 ## Extending: sinks
 
-A sink is **synchronous**: `function(entries) -> boolean`. A truthy return confirms
-consumption; falsy or an error leaves everything untouched. It is called exactly once,
-inside a `pcall`. Sinks that need the network can use `vim.system():wait()`.
+A sink is **synchronous**: `function(entries) -> boolean`. A truthy return
+confirms consumption; falsy or an error leaves everything untouched. It is
+called exactly once, inside a `pcall`. Sinks that need the network can use
+`vim.system():wait()`.
 
 ```lua
 local designate = require('designate')
@@ -144,7 +146,8 @@ designate.register_sink('notes', function(entries)
 end)
 ```
 
-`:DesignateHarvest notes` now routes there, and the name completes on the command line.
+`:DesignateHarvest notes` now routes there, and the name completes on the
+command line.
 
 A sink that POSTs somewhere, refusing to consume anything if the request fails:
 
@@ -187,10 +190,10 @@ critic.nvim works here unmodified**. The rest is additive.
 ## Extending: sources
 
 A source is a table of three callbacks. All are **callback-style**, because the
-interesting sources are network-bound and must not block the editor; a synchronous source
-just calls `cb` immediately. Any callback may report failure with `cb(nil, 'message')`,
-which is surfaced through `vim.notify` and aborts that operation without touching the
-session.
+interesting sources are network-bound and must not block the editor; a
+synchronous source just calls `cb` immediately. Any callback may report failure
+with `cb(nil, 'message')`, which is surfaced through `vim.notify` and aborts
+that operation without touching the session.
 
 ```lua
 require('designate').register_source('gitlab', {
@@ -229,19 +232,22 @@ require('designate').register_source('gitlab', {
 })
 ```
 
-`:DesignateReview gitlab !456` now works, and `gitlab` completes on the command line.
+`:DesignateReview gitlab !456` now works, and `gitlab` completes on the command
+line.
 
-Everything downstream is core and source-agnostic: scratch buffers, filetype detection,
-the diff split, extmark anchoring, the panel, annotating, harvest and recovery. **A source
-supplies metadata and bytes; nothing more.**
+Everything downstream is core and source-agnostic: scratch buffers, filetype
+detection, the diff split, extmark anchoring, the panel, annotating, harvest and
+recovery. **A source supplies metadata and bytes; nothing more.**
 
-Instead of returning content, an item may name a live buffer as `item.buf`, in which case
-the core annotates that buffer directly rather than materializing a copy — this is how the
-built-in `buffers` source works, and `load` is then never called.
+Instead of returning content, an item may name a live buffer as `item.buf`, in
+which case the core annotates that buffer directly rather than materializing a
+copy — this is how the built-in `buffers` source works, and `load` is then never
+called.
 
-Because review output never returns to the origin system, a source never has to compute
-diff positions, reconcile hunk headers, or care whether a line falls inside the diff — the
-hard parts of pull-request comment tooling simply do not arise.
+Because review output never returns to the origin system, a source never has to
+compute diff positions, reconcile hunk headers, or care whether a line falls
+inside the diff — the hard parts of pull-request comment tooling simply do not
+arise.
 
 ### Built-in sources
 
@@ -253,23 +259,23 @@ hard parts of pull-request comment tooling simply do not arise.
 
 ## Crash recovery
 
-The session lives in memory and dies with the nvim process — reviews are not durable
-objects. But losing an afternoon of comments to a stray `:qa!` is another matter, so a
-debounced write-behind journal is kept under `stdpath('state')/designate/`, and offered
-**once** on the next startup.
+The session lives in memory and dies with the nvim process — reviews are not
+durable objects. But losing an afternoon of comments to a stray `:qa!` is
+another matter, so a debounced write-behind journal is kept under
+`stdpath('state')/designate/`, and offered **once** on the next startup.
 
-Extmarks cannot be serialized, so the journal records each annotation's position *plus the
-text it was anchored to*, and restore searches for that text near the saved line, the way
-`patch` applies a hunk with an offset:
+Extmarks cannot be serialized, so the journal records each annotation's position
+*plus the text it was anchored to*, and restore searches for that text near the
+saved line, the way `patch` applies a hunk with an offset:
 
 - exact match at the saved line → reattached silently;
-- match within `search_window` lines → reattached, flagged **moved** in the panel and the
-  float, cleared once you edit the annotation;
-- no match → kept with its text, flagged **orphaned**, attached to nothing. An orphan is
-  never silently reattached to code that merely looks similar.
+- match within `search_window` lines → reattached, flagged **moved** in the
+  panel and the float, cleared once you edit the annotation;
+- no match → kept with its text, flagged **orphaned**, attached to nothing. An
+  orphan is never silently reattached to code that merely looks similar.
 
-The journal never outlives the work it protects: a successful harvest, `:DesignateClear`,
-or declining the prompt all delete it.
+The journal never outlives the work it protects: a successful harvest,
+`:DesignateClear`, or declining the prompt all delete it.
 
 ## Configuration
 
@@ -323,10 +329,11 @@ require('designate').setup({
 
 ### Highlights
 
-All groups are defined with `default = true` and derive their colors from standard groups,
-so they travel across colorschemes and you can override any of them freely:
-`DesignateComment`, `DesignateHighlight`, `DesignateInsert`, `DesignateDelete`,
-`DesignateSubstitute`, `DesignateVirtText`, `DesignateOrphan`.
+All groups are defined with `default = true` and derive their colors from
+standard groups, so they travel across colorschemes and you can override any of
+them freely: `DesignateComment`, `DesignateHighlight`, `DesignateInsert`,
+`DesignateDelete`, `DesignateSubstitute`, `DesignateVirtText`,
+`DesignateOrphan`.
 
 ## Lua API
 
@@ -355,15 +362,15 @@ tests/run.sh            # every spec
 tests/run.sh harvest    # one spec
 ```
 
-Headless, no network: the `github` source takes its command runner from an overridable
-`executor`, and the source contract itself is exercised through a stub source defined in
-the spec.
+Headless, no network: the `github` source takes its command runner from an
+overridable `executor`, and the source contract itself is exercised through a
+stub source defined in the spec.
 
 ## Related
 
-[critic.nvim](https://github.com/AlexBurdu/critic.nvim) — the same workflow for prose,
-where CriticMarkup written *into* the text is the right answer. The two are compatible at
-the sink boundary.
+[critic.nvim](https://github.com/AlexBurdu/critic.nvim) — the same workflow for
+prose, where CriticMarkup written *into* the text is the right answer. The two
+are compatible at the sink boundary.
 
 ## License
 
