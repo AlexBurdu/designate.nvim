@@ -366,6 +366,12 @@ durable objects. But losing an afternoon of comments to a stray `:qa!` is
 another matter, so a debounced write-behind journal is kept under
 `stdpath('state')/designate/`, and offered **once** on the next startup.
 
+One journal per checkout, so a review survives `:cd`, a file explorer that
+moves the working directory, and reopening nvim from a subdirectory. Only the
+session that wrote a journal will clear it: a second editor open in the same
+project has an empty session of its own, and exiting it must not throw away
+work that was never offered back.
+
 Extmarks cannot be serialized, so the journal records each annotation's position
 *plus the text it was anchored to*, and restore searches for that text near the
 saved line, the way `patch` applies a hunk with an offset:
