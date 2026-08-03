@@ -62,7 +62,7 @@ registers none of them.
 | `<Leader>re` | n | edit the annotation under the cursor |
 | `<Leader>rx` | n | remove the annotation under the cursor |
 | `<Leader>rl` | n | toggle the panel |
-| `<Leader>ry` | n | harvest to the default sink |
+| `<Leader>ry` | n | harvest — to the default sink, or a picker once a second sink exists |
 
 In the annotation editor (a floating scratch buffer):
 
@@ -139,7 +139,8 @@ end)
 ```
 
 `:DesignateHarvest notes` now routes there, and the name completes on the
-command line.
+command line. There are two sinks registered now, so `<Leader>ry` starts asking
+which one you meant — see [Choosing a sink](#choosing-a-sink).
 
 A sink that POSTs somewhere, refusing to consume anything if the request fails:
 
@@ -269,7 +270,8 @@ require('designate').setup({
 
   harvest = {
     default_sink = 'clipboard',
-    keymap = nil, -- nil derives `{prefix}{keys.harvest}`; false disables it
+    prompt = 'multiple', -- ask which sink; 'multiple' only once there are two
+    keymap = nil,        -- nil derives `{prefix}{keys.harvest}`; false disables it
   },
 
   panel = {
@@ -366,6 +368,27 @@ lua/designate/render.lua:84
 lua/designate/panel.lua:216
   [highlight] worth a test
 ```
+
+#### Choosing a sink
+
+`:DesignateHarvest notes` names one outright. `<Leader>ry` and a bare
+`:DesignateHarvest` name none, so `harvest.prompt` decides what happens:
+
+| | |
+|---|---|
+| `'multiple'` *(default)* | ask, but only once a second sink is registered |
+| `true` | always ask |
+| `false` | never ask; always `default_sink` |
+
+The default keeps a single-sink setup at one keystroke and starts offering the
+choice by itself the moment you register a second one — no config change to
+remember. The question is a `vim.ui.select`, so it lands in whatever picker you
+already use, with `default_sink` first and therefore preselected. Cancelling
+consumes nothing, exactly like a sink declining.
+
+`designate.harvest(opts)` never asks — a caller that decided in code is not a
+user to be prompted — which is what lets it stay synchronous and return whether
+the harvest was consumed.
 
 ### Crash recovery
 

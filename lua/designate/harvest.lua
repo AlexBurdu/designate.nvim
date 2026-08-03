@@ -167,6 +167,58 @@ function M.entries(opts)
   return vim.tbl_map(to_entry, collect(opts or {}))
 end
 
+-- Choosing a sink ------------------------------------------------------------
+
+--- Whether a harvest that named no sink should ask which one to use.
+local function should_prompt(config)
+  local prompt = config.harvest.prompt
+  if prompt == 'multiple' then
+    -- One sink is no choice at all, and asking would put a keystroke in front
+    -- of the common case for nothing. The question appears by itself the
+    -- moment a second sink is registered.
+    return #M.sink_names() > 1
+  end
+  return prompt == true
+end
+
+--- The sinks to offer, default first: `vim.ui.select` implementations start on
+--- the first item, so the sink you would have got by not being asked is the one
+--- already under the cursor.
+local function choices(config)
+  local default = config.harvest.default_sink
+  local names = {}
+  if sinks[default] then
+    table.insert(names, default)
+  end
+  for _, name in ipairs(M.sink_names()) do
+    if name ~= default then
+      table.insert(names, name)
+    end
+  end
+  return names
+end
+
+--- Harvest, asking which sink first when configured to.
+---
+--- Asynchronous when it asks, so unlike `M.run` it reports nothing back — the
+--- notification the harvest itself raises is the outcome. Naming a sink skips
+--- the question: an explicit choice is not worth confirming.
+function M.run_or_prompt(opts, config)
+  opts = opts or {}
+  if (opts.sink and opts.sink ~= '') or not should_prompt(config) then
+    return M.run(opts, config)
+  end
+
+  vim.ui.select(choices(config), { prompt = 'Harvest to:' }, function(choice)
+    -- Cancelled, which is a decision like any other: the session is left
+    -- untouched, exactly as when a sink declines.
+    if not choice then
+      return
+    end
+    M.run(vim.tbl_extend('force', opts, { sink = choice }), config)
+  end)
+end
+
 -- Register the :DesignateHarvest command and the optional keymap.
 function M.register(config)
   vim.api.nvim_create_user_command('DesignateHarvest', function(a)
@@ -174,7 +226,7 @@ function M.register(config)
     if a.range > 0 then
       range = { a.line1, a.line2 }
     end
-    M.run({ sink = a.args, current = a.bang, range = range }, config)
+    M.run_or_prompt({ sink = a.args, current = a.bang, range = range }, config)
   end, {
     nargs = '?',
     bang = true,

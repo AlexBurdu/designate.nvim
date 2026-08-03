@@ -38,6 +38,11 @@ local defaults = {
 
   harvest = {
     default_sink = 'clipboard',
+    -- Ask which sink to harvest to when none is named. 'multiple' asks only
+    -- once there is something to choose between, so a single-sink setup keeps
+    -- its one keystroke and a second sink starts being offered the moment it
+    -- is registered. true always asks; false always uses `default_sink`.
+    prompt = 'multiple', -- 'multiple' | true | false
     -- nil derives `{prefix}{keys.harvest}`; false disables the mapping.
     keymap = nil,
   },
@@ -213,7 +218,9 @@ function M.review(name, arg, cb)
   end)
 end
 
---- Run a harvest programmatically. See `:DesignateHarvest`.
+--- Run a harvest programmatically. See `:DesignateHarvest`. Never prompts for a
+--- sink — it falls straight through to `default_sink` — so it stays synchronous
+--- and reports whether the harvest was consumed.
 function M.harvest(opts)
   return harvest.run(opts, M.config)
 end
