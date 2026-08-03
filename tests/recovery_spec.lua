@@ -513,6 +513,74 @@ check('setting up after startup still offers the journal', function()
   eq(asked, true, 'asked anyway')
 end)
 
+-- Whose journal is it -------------------------------------------------------
+--
+-- Every nvim exit flushes, and a second editor opened in the same project has
+-- an empty session through no fault of the journal. Deleting one this session
+-- never wrote is how the work disappears between quitting and reopening.
+
+check('a journal this session never wrote survives an empty session exiting', function()
+  reset()
+  local buf = open(write_file({ 'local a = 1' }))
+  session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'precious' })
+  flush()
+  stash() -- a fresh session: the journal is on disk, nothing is in memory
+
+  -- What VimLeavePre does, in a session that never held an annotation.
+  flush()
+  eq(vim.fn.filereadable(recovery.path()), 1, 'journal left alone')
+
+  -- And it is still offered, which is the whole point of keeping it.
+  local asked = false
+  local original = vim.ui.select
+  vim.ui.select = function(_, _, on_choice)
+    asked = true
+    on_choice('Discard')
+  end
+  recovery.prompt()
+  vim.ui.select = original
+  eq(asked, true, 'still offered afterwards')
+end)
+
+check('a session that wrote the journal still clears it when the work is gone', function()
+  reset()
+  local buf = open(write_file({ 'local a = 1' }))
+  local a = session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'x' })
+  flush()
+  eq(vim.fn.filereadable(recovery.path()), 1, 'journal written')
+
+  session.remove(a.id)
+  flush()
+  eq(vim.fn.filereadable(recovery.path()), 0, 'our own journal goes with the work')
+end)
+
+check('the journal is keyed on the checkout, not the working directory', function()
+  local opts = {
+    prefix = false,
+    float = false,
+    recovery = { dir = root .. '/journal', debounce_ms = 1, prompt_on_start = false },
+  }
+  local cwd = vim.fn.getcwd()
+
+  designate.setup(opts)
+  local from_root = recovery.path()
+
+  -- A file explorer moving the cwd into a subdirectory, or nvim reopened from
+  -- one, must find the same journal.
+  vim.fn.chdir('lua/designate')
+  designate.setup(opts)
+  eq(recovery.path(), from_root, 'same checkout, same journal')
+
+  -- A directory outside any checkout still gets its own.
+  vim.fn.chdir(root)
+  designate.setup(opts)
+  eq(recovery.path() ~= from_root, true, 'a different project, a different journal')
+
+  vim.fn.chdir(cwd)
+  designate.setup(opts)
+  eq(recovery.path(), from_root, 'back where we started')
+end)
+
 -- Source-backed targets ------------------------------------------------------
 
 check('a source-backed target is restored through the source contract', function()

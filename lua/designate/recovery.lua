@@ -22,16 +22,35 @@ local config
 local timer = nil
 local restoring = false
 local generation = 0
+-- Whether the journal on disk is this session's to delete. A session that never
+-- wrote one has no claim on what an earlier session left behind.
+local owns_journal = false
+local project = nil
 
 local function dir()
   return (config and config.recovery.dir)
     or vim.fs.joinpath(vim.fn.stdpath('state'), 'designate')
 end
 
---- One journal per project, keyed by the working directory: reviews of
---- different checkouts must not restore into each other.
+--- The project a journal belongs to: the enclosing git checkout, or the working
+--- directory when there is not one.
+---
+--- Keyed off the checkout rather than the working directory so that a review
+--- survives `:cd`, a file explorer that moves the cwd around, and reopening
+--- nvim from a subdirectory — while still keeping different checkouts from
+--- restoring into each other. Resolved once per session: a cwd that wanders out
+--- of the project mid-review must not strand the journal it has been writing.
+local function project_root()
+  if not project then
+    local cwd = vim.fn.getcwd()
+    project = vim.fs.root(cwd, '.git') or cwd
+  end
+  return project
+end
+
+--- One journal per project.
 function M.path()
-  local key = vim.fn.sha256(vim.fn.getcwd()):sub(1, 16)
+  local key = vim.fn.sha256(project_root()):sub(1, 16)
   return vim.fs.joinpath(dir(), key .. '.json')
 end
 
@@ -115,19 +134,27 @@ end
 function M.write()
   local data = M.snapshot()
   if #data.entries == 0 then
-    -- The journal never outlives the work it protects.
-    M.discard()
+    -- The journal never outlives the work it protects — but only our own work.
+    -- Every nvim exit runs this, and a second editor opened in the same project
+    -- has an empty session through no fault of the journal; deleting one it was
+    -- never even offered is how an afternoon of comments disappears between
+    -- quitting and reopening.
+    if owns_journal then
+      M.discard()
+    end
     return
   end
   vim.fn.mkdir(dir(), 'p')
   vim.fn.writefile({ vim.json.encode(data) }, M.path())
   -- The journal quotes the code under review; keep it to the owner.
   pcall(vim.fn.setfperm, M.path(), 'rw-------')
+  owns_journal = true
 end
 
 function M.discard()
   -- A write queued before the user declined must not resurrect the journal.
   generation = generation + 1
+  owns_journal = false
   if vim.fn.filereadable(M.path()) == 1 then
     vim.fn.delete(M.path())
   end
@@ -472,6 +499,9 @@ local subscribed = false
 
 function M.setup(cfg)
   config = cfg
+  -- Reconfiguring is the one point where re-resolving the project is right:
+  -- `recovery.dir` may have moved, and nothing has been journalled yet.
+  project = nil
 
   -- setup() may be called again when a config is reloaded; subscribe only once
   -- so one mutation does not queue N journal writes. `schedule_write` re-reads
