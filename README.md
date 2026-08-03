@@ -372,6 +372,12 @@ session that wrote a journal will clear it: a second editor open in the same
 project has an empty session of its own, and exiting it must not throw away
 work that was never offered back.
 
+Closing a buffer does not retract the annotations on it. An annotation records
+the file it was made in and where it last sat, so one whose buffer was wiped —
+by `:bd`, by a picker, by `bufhidden=wipe` — is still journalled and still comes
+back on its own line. The journal is deleted only because the session is empty,
+never because an annotation could not be written down.
+
 Extmarks cannot be serialized, so the journal records each annotation's position
 *plus the text it was anchored to*, and restore searches for that text near the
 saved line, the way `patch` applies a hunk with an offset:
