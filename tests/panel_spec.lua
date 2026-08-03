@@ -268,30 +268,31 @@ check('the changelist keeps its annotation counts in either path style', functio
   vim.fn.delete(path)
 end)
 
-check('the panel holds its width, or equalizes when told to', function()
+check('the panel resizes like any other split, and pins only when asked', function()
   session.clear()
   vim.o.equalalways = true
 
+  -- The default: an ordinary vertical split.
   panel.open()
   local win = panel_win()
-  local held = vim.api.nvim_win_get_width(win)
+  local opened = vim.api.nvim_win_get_width(win)
   vim.cmd('wincmd =')
-  eq(vim.api.nvim_win_get_width(win), held, 'a fixed-width panel ignores <C-w>=')
-  -- Explicit resizing is never suppressed; only the automatic kind is.
+  eq(vim.api.nvim_win_get_width(win) ~= opened, true, '<C-w>= equalizes the panel')
   vim.api.nvim_set_current_win(win)
   vim.cmd('vertical resize 61')
-  eq(vim.api.nvim_win_get_width(win), 61, ':vertical resize still works')
+  eq(vim.api.nvim_win_get_width(win), 61, 'and explicit resizing works too')
   panel.close()
 
   require('designate').setup({
     float = false,
     recovery = { enabled = false },
-    panel = { fixed_width = false },
+    panel = { fixed_width = true },
   })
   panel.open()
   win = panel_win()
+  local pinned = vim.api.nvim_win_get_width(win)
   vim.cmd('wincmd =')
-  eq(vim.api.nvim_win_get_width(win) ~= held, true, 'unfixed, it equalizes with the rest')
+  eq(vim.api.nvim_win_get_width(win), pinned, 'pinned, it ignores <C-w>=')
   panel.close()
 
   require('designate').setup({ float = false, recovery = { enabled = false } })

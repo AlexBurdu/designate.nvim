@@ -276,7 +276,7 @@ require('designate').setup({
     width = 44,
     position = 'right',  -- 'right' | 'left'
     focus = false,       -- move the cursor into the panel when it opens
-    fixed_width = true,  -- hold that width when windows open, close or equalize
+    fixed_width = false, -- true pins the width, at the cost of `<C-w>=`
   },
 
   recovery = {
@@ -324,11 +324,12 @@ it honours `updatetime`). The panel lists everything in the session, grouped by
 file, and its statusline carries the count on the left and the path style in
 force — with the key that changes it — on the right.
 
-The panel is an ordinary vertical split, but it is `winfixwidth` by default so
-it keeps its width as other windows come and go. That also means `<C-w>=`
-cannot resize it, since equalizing is the automatic resize being suppressed —
-`<C-w>|` and `:vertical resize 60` work as usual, and `panel.fixed_width =
-false` gives it back to `<C-w>=`.
+The panel is an ordinary vertical split and resizes like one — `<C-w>=`,
+`<C-w><`, `:vertical resize 60`, a mouse drag. `panel.width` only decides what
+it opens at. Set `panel.fixed_width = true` to pin it there instead, which
+holds it steady as other windows come and go; the price is that `<C-w>=` then
+does nothing to it, equalizing being precisely the automatic resize that
+pinning suppresses.
 
 ### Reviewing a changelist
 

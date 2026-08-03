@@ -379,9 +379,10 @@ function M.open()
   vim.wo[state.win].signcolumn = 'no'
   vim.wo[state.win].wrap = false
   vim.wo[state.win].cursorline = true
-  -- Off means the panel equalizes like any other split, `<C-w>=` included.
-  -- See `panel.fixed_width` for why holding the width is the default.
-  vim.wo[state.win].winfixwidth = config.panel.fixed_width ~= false
+  -- A split you cannot resize is a split that is broken as far as anyone using
+  -- it is concerned, so the panel is left resizable and only pins its width
+  -- when asked. `width` still decides what it opens at.
+  vim.wo[state.win].winfixwidth = config.panel.fixed_width == true
 
   setup_keymaps(state.buf)
 
