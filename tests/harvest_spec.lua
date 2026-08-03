@@ -254,6 +254,69 @@ check('harvest never modifies the annotated buffer', function()
   eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), original, 'buffer text')
 end)
 
+-- Path style ------------------------------------------------------------------
+--
+-- Whoever reads a harvest usually cannot resolve a cwd-relative path, so the
+-- same annotations must be able to come out either way.
+
+--- A buffer over a real file, the only kind that has both forms of path.
+local function file_fixture()
+  session.clear()
+  local dir = vim.fn.resolve(vim.fn.tempname())
+  vim.fn.mkdir(dir .. '/src', 'p')
+  local path = dir .. '/src/main.lua'
+  vim.fn.writefile({ 'local x = 1' }, path)
+  vim.cmd('edit ' .. vim.fn.fnameescape(path))
+  vim.cmd('lcd ' .. vim.fn.fnameescape(dir))
+  local buf = vim.api.nvim_get_current_buf()
+  session.add(buf, { 0, 0, 0, 5 }, 'comment', { body = 'note' })
+  return buf, path
+end
+
+check('paths harvest relative to the cwd by default', function()
+  session.path_style('relative')
+  local _, path = file_fixture()
+  local sink = recording_sink('paths_rel', true)
+  designate.harvest({ sink = 'paths_rel' })
+  eq(sink.entries[1].file, 'src/main.lua', 'relative path')
+  eq(sink.entries[1].file ~= path, true, 'not the full path')
+end)
+
+check('the absolute style harvests a path a reader outside nvim can open', function()
+  session.path_style('absolute')
+  local _, path = file_fixture()
+  local sink = recording_sink('paths_abs', true)
+  designate.harvest({ sink = 'paths_abs' })
+  eq(sink.entries[1].file, path, 'full path')
+  session.path_style('relative')
+end)
+
+check(':DesignatePaths toggles, and takes an explicit style', function()
+  session.path_style('relative')
+  vim.cmd('DesignatePaths')
+  eq(session.path_style(), 'absolute', 'toggled up')
+  vim.cmd('DesignatePaths')
+  eq(session.path_style(), 'relative', 'toggled back')
+  vim.cmd('DesignatePaths absolute')
+  eq(session.path_style(), 'absolute', 'set explicitly')
+  eq(pcall(vim.cmd, 'DesignatePaths nonsense'), false, 'a bad style is rejected')
+  eq(session.path_style(), 'absolute', 'and changes nothing')
+  session.path_style('relative')
+end)
+
+check('content fetched by a source keeps the path the source gave it', function()
+  -- A review copy has no local path at all, so there is nothing to expand and
+  -- the style must not invent one.
+  session.path_style('absolute')
+  local buf = fixture({ 'local x = 1' }, 'src/remote.lua')
+  session.register_target(buf, { source = 'github', path = 'src/remote.lua' })
+  session.add(buf, { 0, 0, 0, 5 }, 'comment', { body = 'note' })
+  local sink = recording_sink('paths_src', true)
+  designate.harvest({ sink = 'paths_src' })
+  eq(sink.entries[1].file, 'src/remote.lua', 'source path, unexpanded')
+  session.path_style('relative')
+end)
+
 print(('\n%d passed, %d failed'):format(passed, failed))
 if failed > 0 then
   vim.cmd('cquit 1')

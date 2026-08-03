@@ -68,6 +68,35 @@ function M.target(buf)
   }
 end
 
+-- How paths are shown and harvested: 'relative' to the cwd, or 'absolute'.
+-- Display only — anchoring, the journal and every source key off the buffer's
+-- real name, so switching this can never move an annotation.
+local path_style = 'relative'
+
+--- Get the path style, or set it when `style` is given.
+function M.path_style(style)
+  if style == 'relative' or style == 'absolute' then
+    path_style = style
+  end
+  return path_style
+end
+
+--- The path to show for `buf`.
+function M.display_path(buf)
+  local name = vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_name(buf) or ''
+  -- Only a buffer over a real file can be shown either way. Content fetched by
+  -- a source lives in a scratch buffer and has no local path at all, so it
+  -- keeps the name the source gave it whatever the style.
+  if name ~= '' and vim.bo[buf].buftype == '' then
+    return path_style == 'absolute' and name or vim.fn.fnamemodify(name, ':.')
+  end
+  local target = M.target(buf)
+  if target and target.path and target.path ~= '' then
+    return target.path
+  end
+  return ('[buffer %d]'):format(buf)
+end
+
 --- Create an annotation over a 0-indexed, end-exclusive range.
 --- @param buf integer
 --- @param range table `{ srow, scol, erow, ecol }`

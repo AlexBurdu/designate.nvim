@@ -85,7 +85,7 @@ local function to_entry(a)
 
   return {
     -- critic.nvim-compatible fields, all 1-indexed
-    file = target.path or '',
+    file = session.display_path(a.buf),
     lnum = srow and (srow + 1) or 0,
     col = scol and (scol + 1) or 0,
     end_lnum = erow and (erow + 1) or 0,

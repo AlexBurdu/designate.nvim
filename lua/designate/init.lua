@@ -65,6 +65,12 @@ local defaults = {
     focus = false,
   },
 
+  -- How file paths are shown in the panel and written into harvested entries:
+  -- 'relative' to the cwd, or 'absolute'. `:DesignatePaths` and `p` in the
+  -- panel switch between them at any time — absolute paths are what a reader
+  -- outside this nvim needs to open the file.
+  paths = 'relative', -- 'relative' | 'absolute'
+
   -- How annotation text is entered: a floating scratch buffer that holds
   -- multiple lines and highlights proposed code, or a single-line
   -- `vim.ui.input` prompt.
@@ -91,6 +97,7 @@ M.config = vim.deepcopy(defaults)
 function M.setup(opts)
   M.config = vim.tbl_deep_extend('force', vim.deepcopy(defaults), opts or {})
 
+  session.path_style(M.config.paths)
   render.setup(M.config)
   panel.setup(M.config)
   annotate.setup(M.config)
@@ -105,6 +112,29 @@ function M.setup(opts)
 
   vim.api.nvim_create_user_command('DesignatePanel', panel.toggle, {
     desc = 'Toggle the designate annotation panel',
+  })
+
+  vim.api.nvim_create_user_command('DesignatePaths', function(a)
+    if a.args ~= '' and a.args ~= 'relative' and a.args ~= 'absolute' then
+      return vim.notify(('[designate] unknown path style: %s'):format(a.args),
+        vim.log.levels.ERROR)
+    end
+    local style = a.args ~= '' and a.args or nil
+    if style then
+      session.path_style(style)
+      panel.refresh()
+    else
+      style = panel.toggle_paths()
+    end
+    vim.notify(('[designate] paths are %s'):format(style))
+  end, {
+    nargs = '?',
+    complete = function(arglead)
+      return vim.tbl_filter(function(name)
+        return vim.startswith(name, arglead)
+      end, { 'relative', 'absolute' })
+    end,
+    desc = 'Show paths relative to the cwd or in full (no argument toggles)',
   })
 
   vim.api.nvim_create_user_command('DesignateReview', function(a)

@@ -34,14 +34,9 @@ function M.is_open()
   return state.win ~= nil and vim.api.nvim_win_is_valid(state.win)
 end
 
-local function display_path(buf)
-  local target = session.target(buf)
-  if target and target.path and target.path ~= '' then
-    return target.path
-  end
-  local name = vim.api.nvim_buf_get_name(buf)
-  return name ~= '' and vim.fn.fnamemodify(name, ':.') or ('[buffer %d]'):format(buf)
-end
+-- One rule for every path the user sees or harvests, so the panel and the sink
+-- never disagree about what a file is called.
+local display_path = session.display_path
 
 local status_hl = {
   added = 'DesignateInsert',
@@ -313,6 +308,14 @@ function M.edit_current()
   require('designate.annotate').edit_under_cursor()
 end
 
+--- Swap every displayed path between cwd-relative and absolute.
+function M.toggle_paths()
+  local style = session.path_style() == 'relative' and 'absolute' or 'relative'
+  session.path_style(style)
+  M.refresh()
+  return style
+end
+
 local function setup_keymaps(buf)
   local map = function(lhs, fn, desc)
     vim.keymap.set('n', lhs, fn, { buffer = buf, nowait = true, silent = true, desc = desc })
@@ -323,6 +326,7 @@ local function setup_keymaps(buf)
   map('e', M.edit_current, 'Designate: edit annotation')
   map('d', M.remove_current, 'Designate: remove annotation')
   map('x', M.remove_current, 'Designate: remove annotation')
+  map('p', M.toggle_paths, 'Designate: toggle relative/absolute paths')
   map('R', M.refresh, 'Designate: refresh panel')
   map('q', M.close, 'Designate: close panel')
 end
