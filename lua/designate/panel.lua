@@ -379,7 +379,9 @@ function M.open()
   vim.wo[state.win].signcolumn = 'no'
   vim.wo[state.win].wrap = false
   vim.wo[state.win].cursorline = true
-  vim.wo[state.win].winfixwidth = true
+  -- Off means the panel equalizes like any other split, `<C-w>=` included.
+  -- See `panel.fixed_width` for why holding the width is the default.
+  vim.wo[state.win].winfixwidth = config.panel.fixed_width ~= false
 
   setup_keymaps(state.buf)
 

@@ -63,6 +63,13 @@ local defaults = {
     position = 'right', -- 'right' | 'left'
     -- Move the cursor into the panel when it opens.
     focus = false,
+    -- Hold the panel at its width when other windows open, close, or are
+    -- equalized: a sidebar that reflows every time you split is a sidebar you
+    -- end up closing. The cost is that `<C-w>=` cannot touch it either —
+    -- equalizing is precisely the automatic resize this suppresses — while
+    -- `<C-w>|` and `:vertical resize` still work. Set false to let the panel
+    -- equalize like any other split.
+    fixed_width = true,
   },
 
   -- How file paths are shown in the panel and written into harvested entries:

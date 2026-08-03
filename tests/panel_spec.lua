@@ -268,6 +268,36 @@ check('the changelist keeps its annotation counts in either path style', functio
   vim.fn.delete(path)
 end)
 
+check('the panel holds its width, or equalizes when told to', function()
+  session.clear()
+  vim.o.equalalways = true
+
+  panel.open()
+  local win = panel_win()
+  local held = vim.api.nvim_win_get_width(win)
+  vim.cmd('wincmd =')
+  eq(vim.api.nvim_win_get_width(win), held, 'a fixed-width panel ignores <C-w>=')
+  -- Explicit resizing is never suppressed; only the automatic kind is.
+  vim.api.nvim_set_current_win(win)
+  vim.cmd('vertical resize 61')
+  eq(vim.api.nvim_win_get_width(win), 61, ':vertical resize still works')
+  panel.close()
+
+  require('designate').setup({
+    float = false,
+    recovery = { enabled = false },
+    panel = { fixed_width = false },
+  })
+  panel.open()
+  win = panel_win()
+  vim.cmd('wincmd =')
+  eq(vim.api.nvim_win_get_width(win) ~= held, true, 'unfixed, it equalizes with the rest')
+  panel.close()
+
+  require('designate').setup({ float = false, recovery = { enabled = false } })
+end)
+
+
 print(('\n%d passed, %d failed'):format(passed, failed))
 if failed > 0 then
   vim.cmd('cquit 1')
