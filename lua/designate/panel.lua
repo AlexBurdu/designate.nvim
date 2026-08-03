@@ -38,6 +38,16 @@ end
 -- never disagree about what a file is called.
 local display_path = session.display_path
 
+--- The path to show for a changelist item. An item over a live buffer follows
+--- the path style like everything else; content a source fetched has no local
+--- path at all and keeps the name the source gave it.
+local function item_path(item)
+  if item.buf and vim.api.nvim_buf_is_valid(item.buf) then
+    return display_path(item.buf)
+  end
+  return item.path
+end
+
 local status_hl = {
   added = 'DesignateInsert',
   deleted = 'DesignateDelete',
@@ -67,14 +77,19 @@ local function build_changelist()
   end
 
   for _, item in ipairs(current.items) do
-    local n = counts[item.path]
-    local row = ('  %s%s'):format(item.path, n and (' (%d)'):format(n) or '')
+    -- Counted by the same rule the row is named by, or the two would stop
+    -- agreeing the moment the path style changed.
+    local path = item_path(item)
+    local n = counts[path]
+    local row = ('  %s%s'):format(path, n and (' (%d)'):format(n) or '')
     table.insert(lines, row)
+    -- The map keeps the source's own path: that is the key `open_path` needs,
+    -- whatever the row happens to be labelled.
     map[#lines] = { path = item.path }
     marks[#lines] = {
       group = status_hl[item.status] or 'Normal',
       col = 0,
-      end_col = 2 + #item.path,
+      end_col = 2 + #path,
     }
   end
 
@@ -169,9 +184,15 @@ function M.refresh()
   end
 
   if vim.api.nvim_win_is_valid(state.win) then
-    vim.wo[state.win].statusline = state.mode == 'changelist'
-      and ('  designate — %d file(s)'):format(total)
-      or ('  designate — %d annotation(s)'):format(total)
+    local count = state.mode == 'changelist'
+      and ('%d file(s)'):format(total)
+      or ('%d annotation(s)'):format(total)
+    -- Which way paths are being shown is a mode the panel is in, and `p` is the
+    -- only thing that says it can be changed, so both go in the statusline where
+    -- no amount of scrolling can take them away. `%<` truncates the count first:
+    -- of the two, the mode is the part you cannot work out by looking.
+    vim.wo[state.win].statusline =
+      ('%%<  designate — %s%%=%s paths (p) '):format(count, session.path_style())
   end
 end
 

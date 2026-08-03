@@ -201,6 +201,73 @@ check('panel groups annotations from multiple buffers', function()
   panel.close()
 end)
 
+-- Path style ------------------------------------------------------------------
+--
+-- `p` toggles it, and the statusline is the only place that says so, so it has
+-- to hold both the style in force and the key that changes it.
+
+local function panel_win()
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(w)):match('designate://panel$') then
+      return w
+    end
+  end
+  error('panel window not found', 2)
+end
+
+check('the statusline names the path style and the key that toggles it', function()
+  session.clear()
+  session.path_style('relative')
+  panel.open()
+  settle()
+
+  local status = vim.wo[panel_win()].statusline
+  contains({ status }, 'relative paths', 'style in the statusline')
+  contains({ status }, '(p)', 'toggle hint in the statusline')
+
+  eq(panel.toggle_paths(), 'absolute', 'toggle returns the new style')
+  contains({ vim.wo[panel_win()].statusline }, 'absolute paths', 'statusline after the toggle')
+
+  panel.toggle_paths()
+  contains({ vim.wo[panel_win()].statusline }, 'relative paths', 'statusline toggles back')
+  panel.close()
+end)
+
+check('the changelist keeps its annotation counts in either path style', function()
+  session.clear()
+  session.path_style('relative')
+
+  -- Under the cwd, or `:.` would give back the absolute path and the two
+  -- styles would be the same string — exactly the case that proves nothing.
+  local rel = 'designate-panel-spec.tmp.lua'
+  local path = vim.fn.getcwd() .. '/' .. rel
+  vim.fn.writefile({ 'local x = 1' }, path)
+  vim.cmd('edit ' .. vim.fn.fnameescape(path))
+  local buf = vim.api.nvim_get_current_buf()
+  session.add(buf, { 0, 0, 0, 5 }, 'comment', { body = 'counted' })
+
+  local done = false
+  require('designate').review('buffers', nil, function() done = true end)
+  vim.wait(200, function() return done end)
+  eq(done, true, 'the buffers source resolved')
+
+  panel.open()
+  panel.set_mode('changelist')
+  settle()
+  contains(panel_lines(), rel .. ' (1)', 'count under the relative style')
+
+  -- The row is named by one rule and counted by another only if we let them
+  -- drift; absolute paths are where that would show up first.
+  panel.toggle_paths()
+  settle()
+  contains(panel_lines(), path .. ' (1)', 'the row is absolute and still counted')
+
+  panel.set_mode('annotations')
+  session.path_style('relative')
+  panel.close()
+  vim.fn.delete(path)
+end)
+
 print(('\n%d passed, %d failed'):format(passed, failed))
 if failed > 0 then
   vim.cmd('cquit 1')

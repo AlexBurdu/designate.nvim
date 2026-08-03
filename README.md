@@ -83,7 +83,7 @@ In the panel:
 | `<Tab>` | switch between the annotation list and the changelist's file list |
 | `e` | edit the annotation |
 | `d` / `x` | remove it |
-| `p` | toggle relative / absolute paths |
+| `p` | toggle relative / absolute paths (the statusline says which is in force) |
 | `R` | refresh |
 | `q` | close the panel |
 
@@ -320,7 +320,8 @@ them freely: `DesignateComment`, `DesignateHighlight`, `DesignateInsert`,
 Annotations show as a range highlight, a gutter sign, and end-of-line virtual
 text. Rest the cursor on one and a float shows the full body (`CursorHold`, so
 it honours `updatetime`). The panel lists everything in the session, grouped by
-file.
+file, and its statusline carries the count on the left and the path style in
+force — with the key that changes it — on the right.
 
 ### Reviewing a changelist
 
