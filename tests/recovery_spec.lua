@@ -418,7 +418,7 @@ check('declining the restore prompt deletes the journal', function()
   eq(vim.fn.filereadable(recovery.path()), 0, 'journal dropped on decline')
 end)
 
-check('dismissing the restore prompt also deletes the journal', function()
+check('dismissing the restore prompt leaves the journal alone', function()
   reset()
   local buf = open(write_file({ 'local a = 1' }))
   session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'x' })
@@ -430,10 +430,22 @@ check('dismissing the restore prompt also deletes the journal', function()
     on_choice(nil) -- <Esc>
   end
   recovery.prompt()
-  vim.ui.select = original
 
-  -- Keeping it would re-ask on every single startup.
-  eq(vim.fn.filereadable(recovery.path()), 0, 'journal dropped')
+  -- Only "Discard" means discard. A dismissal is not an answer, and the work
+  -- must not turn on which of the two it is taken for.
+  eq(session.count(), 0, 'nothing restored either')
+  eq(vim.fn.filereadable(recovery.path()), 1, 'journal kept')
+
+  -- So it is still there to be offered the next time.
+  local asked = false
+  vim.ui.select = function(_, _, on_choice)
+    asked = true
+    on_choice('Discard')
+  end
+  recovery.prompt()
+  vim.ui.select = original
+  eq(asked, true, 'asked again')
+  eq(vim.fn.filereadable(recovery.path()), 0, 'and an explicit discard still deletes it')
 end)
 
 check('accepting the restore prompt brings the annotations back', function()

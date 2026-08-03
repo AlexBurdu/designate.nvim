@@ -486,11 +486,14 @@ function M.prompt()
     function(choice)
       if choice == 'Restore' then
         M.restore()
-      else
-        -- Both an explicit discard and a dismissed prompt drop the journal:
-        -- leaving it would re-ask on every startup.
+      elseif choice == 'Discard' then
         M.discard()
       end
+      -- `<Esc>` is neither answer, so nothing happens to the journal and the
+      -- next startup asks again. Being asked twice costs a keypress; taking
+      -- "Discard" to be the meaning of a dismissal costs the work itself, and
+      -- every editor opened in this project gets its own chance to make that
+      -- mistake.
     end
   )
 end

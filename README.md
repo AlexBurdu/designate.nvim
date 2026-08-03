@@ -383,7 +383,9 @@ saved line, the way `patch` applies a hunk with an offset:
   orphan is never silently reattached to code that merely looks similar.
 
 The journal never outlives the work it protects: a successful harvest,
-`:DesignateClear`, or declining the prompt all delete it.
+`:DesignateClear`, or answering the prompt with **Discard** all delete it.
+Dismissing the prompt with `<Esc>` is not an answer: the journal stays and you
+are asked again next time.
 
 ## Tests
 
