@@ -25,6 +25,12 @@ local generation = 0
 -- Whether the journal on disk is this session's to delete. A session that never
 -- wrote one has no claim on what an earlier session left behind.
 local owns_journal = false
+-- Who wrote the journal that is there now. Ownership is a fact about the file,
+-- not about our own history: two editors open in one project share a journal,
+-- and the one that wrote it last is the only one whose work is in it. Without
+-- this, an editor that annotated an hour ago and has since cleared its session
+-- deletes on exit whatever the other has been writing since.
+local writer = tostring(vim.fn.getpid())
 local project = nil
 
 local function dir()
@@ -140,7 +146,7 @@ function M.snapshot()
     end
   end
 
-  return { version = 1, cwd = vim.fn.getcwd(), entries = entries }
+  return { version = 1, cwd = vim.fn.getcwd(), writer = writer, entries = entries }
 end
 
 function M.write()
@@ -155,8 +161,15 @@ function M.write()
     -- has an empty session through no fault of the journal; deleting one it was
     -- never even offered is how an afternoon of comments disappears between
     -- quitting and reopening.
+    --
+    -- Nor is our own past write enough. Another editor may have replaced the
+    -- journal with its own annotations since, and those are not ours to throw
+    -- away — so the file itself has to say we are the ones who last wrote it.
     if owns_journal then
-      M.discard()
+      local existing = M.read()
+      if not existing or existing.writer == writer then
+        M.discard()
+      end
     end
     return
   end

@@ -569,6 +569,28 @@ check('a session that wrote the journal still clears it when the work is gone', 
   eq(vim.fn.filereadable(recovery.path()), 0, 'our own journal goes with the work')
 end)
 
+check('a journal another editor has since rewritten is not ours to delete', function()
+  reset()
+  local buf = open(write_file({ 'local a = 1' }))
+  session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'ours, once' })
+  flush() -- we wrote it, so we own it
+
+  -- The other editor annotates and writes over our journal with its own work.
+  local mine = table.concat(vim.fn.readfile(recovery.path()), '\n')
+  local theirs = vim.json.decode(mine)
+  theirs.writer = 'some other nvim'
+  theirs.entries[1].body = 'theirs, now'
+  vim.fn.writefile({ vim.json.encode(theirs) }, recovery.path())
+
+  -- Our own work goes; our stale claim on the file must not go with it.
+  session.clear()
+  flush()
+  eq(vim.fn.filereadable(recovery.path()), 1, 'their journal survives our exit')
+  eq(recovery.read().entries[1].body, 'theirs, now', 'and still holds their work')
+
+  vim.fn.delete(recovery.path())
+end)
+
 check('the journal is keyed on the checkout, not the working directory', function()
   local opts = {
     prefix = false,
