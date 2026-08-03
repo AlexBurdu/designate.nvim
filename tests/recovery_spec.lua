@@ -163,6 +163,85 @@ check('scratch buffers with no reproducible origin are not journalled', function
   eq(vim.fn.filereadable(recovery.path()), 0, 'nothing to restore, nothing written')
 end)
 
+-- Buffers a plugin owns -------------------------------------------------------
+--
+-- `oil://`, `fugitive://` and friends are not readable files, but `:edit`
+-- reopens every one of them through the autocmd their owner registered. An
+-- annotation made in one is still an annotation.
+
+check('an annotation in a plugin buffer is journalled by its name', function()
+  reset()
+  local name = 'spec-scheme:///listing/'
+  -- A scheme owned by an autocmd, exactly as oil owns `oil://`.
+  local group = vim.api.nvim_create_augroup('DesignateSpecScheme', { clear = true })
+  vim.api.nvim_create_autocmd('BufReadCmd', {
+    group = group,
+    pattern = 'spec-scheme://*',
+    callback = function(ev)
+      vim.bo[ev.buf].buftype = 'acwrite'
+      vim.api.nvim_buf_set_lines(ev.buf, 0, -1, false, { '../', 'sample.lua' })
+    end,
+  })
+
+  vim.cmd('edit ' .. vim.fn.fnameescape(name))
+  local buf = vim.api.nvim_get_current_buf()
+  eq(vim.fn.filereadable(name), 0, 'not a readable file, which is the point')
+  session.add(buf, { 1, 0, 1, 10 }, 'comment', { body = 'review this one' })
+
+  flush()
+  local data = recovery.read()
+  eq(data ~= nil, true, 'journal written')
+  eq(data.entries[1].target.path, name, 'journalled by the name that reopens it')
+
+  stash()
+  restore()
+  eq(#annotations(), 1, 'restored')
+  eq(annotations()[1].body, 'review this one', 'with its body')
+  eq(annotations()[1].status, nil, 're-anchored, not orphaned')
+
+  vim.api.nvim_del_augroup_by_id(group)
+end)
+
+check('a plugin buffer that no longer opens orphans rather than vanishing', function()
+  reset()
+  local name = 'spec-gone:///listing/'
+  local group = vim.api.nvim_create_augroup('DesignateSpecGone', { clear = true })
+  vim.api.nvim_create_autocmd('BufReadCmd', {
+    group = group,
+    pattern = 'spec-gone://*',
+    callback = function(ev)
+      vim.api.nvim_buf_set_lines(ev.buf, 0, -1, false, { 'transient listing' })
+    end,
+  })
+  vim.cmd('edit ' .. vim.fn.fnameescape(name))
+  local buf = vim.api.nvim_get_current_buf()
+  session.add(buf, { 0, 0, 0, 9 }, 'comment', { body = 'still mine' })
+  flush()
+  stash()
+
+  -- The next startup: the buffer is not in the list, and the plugin that used
+  -- to fill it is gone, so nothing can produce the content.
+  vim.cmd('enew')
+  vim.api.nvim_buf_delete(buf, { force = true })
+  vim.api.nvim_del_augroup_by_id(group)
+  restore()
+  eq(#annotations(), 1, 'the annotation comes back anyway')
+  eq(annotations()[1].body, 'still mine', 'with what was written')
+  eq(annotations()[1].status, 'orphaned', 'honestly flagged, not silently placed')
+end)
+
+check('terminals are never reopened to restore an annotation', function()
+  reset()
+  -- Reopening a `term://` buffer runs its command again. Whatever recovery is
+  -- worth, it is not worth starting processes behind the user's back.
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_name(buf, 'term://' .. root .. '//1234:zsh')
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '$ make test' })
+  session.add(buf, { 0, 0, 0, 11 }, 'comment', { body = 'not journalled' })
+  flush()
+  eq(vim.fn.filereadable(recovery.path()), 0, 'no journal names a terminal')
+end)
+
 -- Re-anchoring ---------------------------------------------------------------
 
 check('an untouched file restores its annotations exactly where they were', function()

@@ -62,6 +62,29 @@ end
 
 -- Writing --------------------------------------------------------------------
 
+--- Whether a buffer name is enough to find the content again.
+---
+--- Being a readable file is far too narrow a test. Plugins own whole schemes of
+--- buffer — `oil://` for a directory listing, `fugitive://` for a git object —
+--- and `:edit` reopens every one of them through the autocmd its owner
+--- registered, while `filereadable` says no to all of them. Demanding a file on
+--- disk meant an annotation made in an oil listing was never journalled at all:
+--- accepted, rendered, listed in the panel, and gone at the next startup with
+--- nothing even offered back.
+---
+--- So: any name nvim can be asked to open. A name that turns out to lead
+--- nowhere costs an empty buffer and an honest orphan, which is a far better
+--- trade than dropping what someone wrote.
+local function reopenable(name)
+  return name ~= nil
+    and name ~= ''
+    -- Our own scratch buffers come back through their source, not by name.
+    and not name:match('^designate://')
+    -- Reopening a terminal runs its command again. Recovery restores comments;
+    -- it does not get to start processes on your behalf.
+    and not name:match('^term://')
+end
+
 --- How to find this buffer's content again after a restart.
 ---
 --- `file` is the name the annotation recorded when it was made. An annotation
@@ -77,8 +100,7 @@ local function descriptor(buf, file)
   if not name and vim.api.nvim_buf_is_valid(buf) then
     name = vim.api.nvim_buf_get_name(buf)
   end
-  if name and name ~= '' and not name:match('^designate://')
-    and vim.fn.filereadable(name) == 1 then
+  if reopenable(name) then
     return { kind = 'file', path = name }
   end
 
@@ -311,7 +333,14 @@ end
 
 --- Rebuild one entry's annotation in `buf`.
 local function restore_entry(buf, entry)
-  local row, status = reanchor(buf, entry)
+  -- A buffer that would not load leaves nothing to re-anchor against, and
+  -- asking it for its lines raises. The annotation still comes back, orphaned:
+  -- the code it was about could not be produced, which is exactly what an
+  -- orphan means and exactly what the user needs to be shown.
+  local ok, row, status = pcall(reanchor, buf, entry)
+  if not ok then
+    row, status = nil, nil
+  end
   -- Not `row and status or 'orphaned'`: an exact reattach has a row and a nil
   -- status, which that expression would report as orphaned.
   if not row then
@@ -425,8 +454,12 @@ local function restore_entries(entries, done)
     local d = group.descriptor
 
     if d.kind == 'file' then
+      -- `bufload` runs whatever autocmd owns the name — oil rebuilding a
+      -- listing, fugitive fetching an object — and any of that can fail now
+      -- when it worked then. One target nobody can open must not take the rest
+      -- of the journal down with it.
       local buf = vim.fn.bufadd(d.path)
-      vim.fn.bufload(buf)
+      pcall(vim.fn.bufload, buf)
       for _, entry in ipairs(group.entries) do
         table.insert(restored, restore_entry(buf, entry))
       end
