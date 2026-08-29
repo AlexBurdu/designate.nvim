@@ -6,6 +6,10 @@ Annotations are anchored to **extmarks**, not to line numbers and not to markup
 in the buffer text. Annotated source still compiles, `git diff` stays empty, and
 comments follow the code as you edit around them.
 
+Anything you can put a cursor in can be annotated, including buffers another
+plugin owns — an `oil.nvim` directory listing, a `fugitive://` object — and an
+annotation outlives the buffer it was made in.
+
 ```
  SOURCES ──▶ SESSION (targets + annotations) ──▶ SINKS
  buffers          extmark-anchored                clipboard
