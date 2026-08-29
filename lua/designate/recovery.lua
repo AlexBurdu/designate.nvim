@@ -141,15 +141,12 @@ function M.snapshot()
     end
     local d = descriptors[a.buf]
     if d then
-      local srow, scol, erow, ecol = session.position(a)
-      if srow == nil and a.status ~= 'orphaned' then
-        -- The extmark is unreadable but the annotation was never orphaned, so
-        -- its buffer was closed rather than its code deleted. Journal where it
-        -- last sat: on restore the anchor text is searched for from there, the
-        -- same as for any other annotation, instead of coming back detached
-        -- from the line it was written about.
-        srow, scol, erow, ecol = session.last_position(a)
-      end
+      -- An unreadable extmark on an annotation that was never orphaned means
+      -- its buffer was closed, not that its code was deleted, so `known_position`
+      -- gives where it last sat. On restore the anchor text is searched for from
+      -- there, the same as for any other annotation, instead of coming back
+      -- detached from the line it was written about.
+      local srow, scol, erow, ecol = session.known_position(a)
       table.insert(entries, {
         target = d,
         kind = a.kind,

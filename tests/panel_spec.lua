@@ -201,6 +201,41 @@ check('panel groups annotations from multiple buffers', function()
   panel.close()
 end)
 
+check('a wiped buffer keeps its heading and its line numbers', function()
+  -- Shaped like a listing oil.nvim owns and cleans up as you navigate away.
+  session.clear()
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(buf, 'oil:///tmp/listing/')
+  vim.bo[buf].buftype = 'acwrite'
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'first/', 'second/' })
+  vim.api.nvim_win_set_buf(0, buf)
+  session.add(buf, { 1, 0, 1, 7 }, 'comment', { body = 'a note on the second entry' })
+
+  vim.api.nvim_win_set_buf(0, vim.api.nvim_create_buf(false, true))
+  vim.api.nvim_buf_delete(buf, { force = true })
+
+  panel.open()
+  settle()
+  local lines = panel_lines()
+  contains(lines, 'oil:///tmp/listing/', 'heading names the listing, not [No Name]')
+  contains(lines, 'a note on the second entry', 'annotation row')
+  -- `~` is reserved for an annotation anchored to nothing. A closed buffer
+  -- still knows which line its code sat on.
+  contains(lines, '   2 ', 'line number, not the orphan marker')
+  panel.close()
+end)
+
+check('an annotation anchored to nothing still shows the orphan marker', function()
+  local buf = fixture({ 'x = 1' })
+  session.register_target(buf, { source = 'buffers', path = 'orphan.lua' })
+  session.restore(buf, nil, 'comment', { body = 'code is gone', status = 'orphaned' })
+
+  panel.open()
+  settle()
+  contains(panel_lines(), '~', 'orphan marker')
+  panel.close()
+end)
+
 -- Path style ------------------------------------------------------------------
 --
 -- `p` toggles it, and the statusline is the only place that says so, so it has

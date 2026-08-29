@@ -68,13 +68,17 @@ end
 
 --- Target metadata for a buffer, synthesising one for plain files that were
 --- never opened through a source.
-function M.target(buf)
+---
+--- `file` is the name an annotation recorded when it was made, and stands in
+--- when the buffer can no longer be asked for its own — which is the whole
+--- reason the annotation records it.
+function M.target(buf, file)
   local existing = state.targets[buf]
   if existing then
     return existing
   end
   -- Synthesised on demand, so it may be asked for after the buffer is gone.
-  local name = file_of(buf)
+  local name = file_of(buf) or file
   return {
     source = 'buffers',
     path = name and vim.fn.fnamemodify(name, ':.') or '[No Name]',
@@ -95,16 +99,29 @@ function M.path_style(style)
   return path_style
 end
 
---- The path to show for `buf`.
-function M.display_path(buf)
-  local name = vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_get_name(buf) or ''
-  -- Only a buffer over a real file can be shown either way. Content fetched by
-  -- a source lives in a scratch buffer and has no local path at all, so it
-  -- keeps the name the source gave it whatever the style.
-  if name ~= '' and vim.bo[buf].buftype == '' then
-    return path_style == 'absolute' and name or vim.fn.fnamemodify(name, ':.')
+--- The path to show for `buf`. `file` is the name an annotation recorded when
+--- it was made, used when the buffer is gone — see below.
+function M.display_path(buf, file)
+  local styled
+  if vim.api.nvim_buf_is_valid(buf) then
+    local name = vim.api.nvim_buf_get_name(buf)
+    -- Only a buffer over a real file can be shown either way. Content fetched
+    -- by a source lives in a scratch buffer and has no local path at all, so it
+    -- keeps the name the source gave it whatever the style.
+    if name ~= '' and vim.bo[buf].buftype == '' then
+      styled = name
+    end
+  elseif file and file ~= '' then
+    -- A dead buffer answers neither its name nor its buftype, so the recorded
+    -- name is all there is — and it is enough. Styling it is safe whatever it
+    -- turned out to be: both `:.` and an absolute path leave a plugin's
+    -- `scheme://` name exactly as it stands.
+    styled = file
   end
-  local target = M.target(buf)
+  if styled then
+    return path_style == 'absolute' and styled or vim.fn.fnamemodify(styled, ':.')
+  end
+  local target = M.target(buf, file)
   if target and target.path and target.path ~= '' then
     return target.path
   end
@@ -141,6 +158,10 @@ function M.add(buf, range, kind, opts)
     file = file_of(buf),
   }
   state.annotations[id] = annotation
+  -- Seed `last` from the mark itself, so an annotation knows where it sat from
+  -- the moment it exists. Leaving that to whichever reader happened to come
+  -- first made "where was this?" depend on rendering having run.
+  M.position(annotation)
   notify(buf)
   return annotation
 end
@@ -174,6 +195,7 @@ function M.restore(buf, range, kind, opts)
     file = file_of(buf),
     status = opts.status,
   }
+  M.position(state.annotations[id])
   notify(buf)
   return state.annotations[id]
 end
@@ -260,10 +282,31 @@ function M.last_position(a)
   return last[1], last[2], last[3], last[4]
 end
 
+--- Where an annotation is, falling back to where it was last seen.
+---
+--- An annotation outlives the buffer it was anchored in — `:bd`, a picker,
+--- `bufhidden=wipe`, an oil listing cleaned up as you navigate away — and a
+--- wiped buffer takes its extmarks with it. That is not the same event as the
+--- annotated code being deleted, which is what orphaning means, so the position
+--- read out of the buffer while it was alive stands in for the anchor that is
+--- gone. Nothing can have edited the buffer since: it no longer exists.
+---
+--- Returns nil only when there is genuinely no position to give — an annotation
+--- recovery could not reattach, which is orphaned on purpose and stays that way.
+function M.known_position(a)
+  local srow, scol, erow, ecol = M.position(a)
+  if srow or a.status == 'orphaned' then
+    return srow, scol, erow, ecol
+  end
+  return M.last_position(a)
+end
+
 local function sort_by_position(list)
   table.sort(list, function(x, y)
-    local xr, xc = M.position(x)
-    local yr, yc = M.position(y)
+    -- By where each annotation is about, not by whether its buffer is still
+    -- open: a closed file's annotations keep their order down the page.
+    local xr, xc = M.known_position(x)
+    local yr, yc = M.known_position(y)
     -- Orphaned annotations (no position) sort last, then by id for stability.
     if not xr and not yr then return x.id < y.id end
     if not xr then return false end

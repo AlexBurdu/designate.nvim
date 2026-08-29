@@ -403,11 +403,15 @@ session that wrote a journal will clear it: a second editor open in the same
 project has an empty session of its own, and exiting it must not throw away
 work that was never offered back.
 
-Closing a buffer does not retract the annotations on it. An annotation records
-the file it was made in and where it last sat, so one whose buffer was wiped —
-by `:bd`, by a picker, by `bufhidden=wipe` — is still journalled and still comes
-back on its own line. The journal is deleted only because the session is empty,
-never because an annotation could not be written down.
+Closing a buffer does not retract the annotations on it, and it does not blur
+them together either. An annotation records the file it was made in and where it
+last sat, so one whose buffer was wiped — by `:bd`, by a picker, by
+`bufhidden=wipe`, by a file explorer tidying up listings behind you — still
+harvests under its own path and line, still heads its own group in the panel,
+and is still journalled and comes back on its own line. A closed buffer is not
+an orphan: orphaned means the *code* could not be found, and only that reports
+position `0`. The journal is deleted only because the session is empty, never
+because an annotation could not be written down.
 
 Buffers a plugin owns are journalled too. An `oil://` listing or a `fugitive://`
 object is not a readable file, but `:edit` reopens it through the autocmd its

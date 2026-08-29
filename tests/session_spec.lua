@@ -99,6 +99,93 @@ check('position is nil once the buffer is gone', function()
   end
 end)
 
+-- Outliving the buffer ---------------------------------------------------------
+--
+-- An annotation outlives the buffer it was made in: `:bd`, a picker,
+-- `bufhidden=wipe`, an oil listing cleaned up as you navigate away. What it
+-- recorded at birth is then the only account of where it belongs, and losing
+-- that is how comments on three directories arrive at a sink as three lines
+-- under one `[No Name]:0`.
+
+check('an annotation knows where it sat before anything reads it', function()
+  local buf = fixture({ 'local x = 1' })
+  local a = session.add(buf, { 0, 6, 0, 7 }, 'comment', { body = 'b' })
+  eq({ session.last_position(a) }, { 0, 6, 0, 7 }, 'seeded at creation')
+end)
+
+check('known_position falls back to where a wiped buffer last had it', function()
+  local buf = fixture({ 'a', 'b', 'c' })
+  local a = session.add(buf, { 2, 0, 2, 1 }, 'comment', { body = 'b' })
+  vim.api.nvim_buf_delete(buf, { force = true })
+  eq(session.position(a), nil, 'no live extmark')
+  eq({ session.known_position(a) }, { 2, 0, 2, 1 }, 'last known position')
+end)
+
+check('known_position gives nothing for a deliberate orphan', function()
+  local buf = fixture({ 'a' })
+  local a = session.restore(buf, nil, 'comment', { body = 'lost', status = 'orphaned' })
+  eq(session.known_position(a), nil, 'an orphan is anchored to nothing')
+end)
+
+check('display_path names a wiped buffer from what the annotation recorded', function()
+  session.clear()
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(buf, 'oil:///tmp/listing/')
+  vim.bo[buf].buftype = 'acwrite' -- as oil.nvim marks its listings
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'first/' })
+  local a = session.add(buf, { 0, 0, 0, 6 }, 'comment', { body = 'a note' })
+
+  local alive = session.display_path(buf, a.file)
+  vim.api.nvim_buf_delete(buf, { force = true })
+  eq(session.display_path(buf, a.file), alive, 'unchanged by the wipe')
+  eq(session.display_path(buf, a.file), 'oil:///tmp/listing/', 'the name it was made under')
+  -- Without the recorded name there is genuinely nothing left to say.
+  eq(session.display_path(buf), '[No Name]', 'no fallback, no path')
+end)
+
+check('a wiped file buffer still follows the path style', function()
+  session.clear()
+  local abs = vim.fs.joinpath(vim.fn.getcwd(), 'lua', 'designate', 'session.lua')
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(buf, abs)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'local M = {}' })
+  local a = session.add(buf, { 0, 0, 0, 5 }, 'comment', { body = 'b' })
+  vim.api.nvim_buf_delete(buf, { force = true })
+
+  eq(session.display_path(buf, a.file), 'lua/designate/session.lua', 'relative')
+  session.path_style('absolute')
+  eq(session.display_path(buf, a.file), abs, 'absolute')
+  session.path_style('relative')
+end)
+
+check('target synthesises a path from the recorded name once the buffer is gone', function()
+  session.clear()
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(buf, 'oil:///tmp/listing/second/')
+  vim.bo[buf].buftype = 'acwrite'
+  local a = session.add(buf, { 0, 0, 0, 0 }, 'comment', { body = 'b' })
+  vim.api.nvim_buf_delete(buf, { force = true })
+  eq(session.target(buf, a.file).path, 'oil:///tmp/listing/second/', 'recorded name')
+  eq(session.target(buf).path, '[No Name]', 'nothing to synthesise from')
+end)
+
+check('a wiped buffer keeps its annotations in page order, not id order', function()
+  session.clear()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'a', 'b', 'c' })
+  -- Written bottom-up, so insertion order and position order disagree.
+  local low = session.add(buf, { 2, 0, 2, 1 }, 'comment', { body = 'third line' })
+  local high = session.add(buf, { 0, 0, 0, 1 }, 'comment', { body = 'first line' })
+  vim.api.nvim_buf_delete(buf, { force = true })
+
+  local bodies = {}
+  for _, a in ipairs(session.list(buf)) do
+    table.insert(bodies, a.body)
+  end
+  eq(bodies, { 'first line', 'third line' }, 'ordered by where the code was')
+  eq(high.id > low.id, true, 'and not by insertion order')
+end)
+
 -- CRUD -----------------------------------------------------------------------
 
 check('update mutates fields and get returns the same annotation', function()

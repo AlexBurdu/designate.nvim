@@ -72,7 +72,7 @@ local function build_changelist()
   -- visible at a glance.
   local counts = {}
   for _, a in ipairs(session.all()) do
-    local path = display_path(a.buf)
+    local path = display_path(a.buf, a.file)
     counts[path] = (counts[path] or 0) + 1
   end
 
@@ -112,11 +112,16 @@ local function build_annotations()
       if #lines > 0 then
         table.insert(lines, '')
       end
-      table.insert(lines, display_path(buf))
+      -- Named from what the annotations recorded, not from the buffer: a
+      -- wiped buffer has no name to give, and heading a group `[No Name]` puts
+      -- comments on unrelated files under one meaningless label.
+      table.insert(lines, display_path(buf, annotations[1].file))
       marks[#lines] = { group = 'Directory', col = 0, end_col = #lines[#lines] }
 
       for _, a in ipairs(annotations) do
-        local srow = session.position(a)
+        -- `~` and the orphan colour are reserved for an annotation with no
+        -- position at all; a closed buffer still knows where its code sat.
+        local srow = session.known_position(a)
         local icon = config.icons[a.kind] or config.icons.comment
         local lnum = srow and (srow + 1) or nil
         local text = render.summary(a)
@@ -278,11 +283,12 @@ function M.jump(stay)
     return
   end
   local srow, scol = session.position(a)
-  if not srow then
-    vim.notify('[designate] annotation is orphaned; nothing to jump to', vim.log.levels.WARN)
-    return
-  end
-  if not vim.api.nvim_buf_is_valid(a.buf) then
+  if not srow or not vim.api.nvim_buf_is_valid(a.buf) then
+    -- Two different dead ends, and telling the user the wrong one sends them
+    -- looking for code that is still exactly where they left it.
+    vim.notify(session.known_position(a)
+      and '[designate] annotation\'s buffer is closed; nothing to jump to'
+      or '[designate] annotation is orphaned; nothing to jump to', vim.log.levels.WARN)
     return
   end
 

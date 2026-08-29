@@ -72,8 +72,11 @@ end
 
 --- Build the sink-facing entry for one annotation.
 local function to_entry(a)
-  local srow, scol, erow, ecol = session.position(a)
-  local target = session.target(a.buf) or {}
+  -- `known_position` and the recorded `a.file` rather than the live buffer:
+  -- an annotation outlives the buffer it was made in, and a sink that is handed
+  -- `[No Name]:0` has been told nothing about where to look.
+  local srow, scol, erow, ecol = session.known_position(a)
+  local target = session.target(a.buf, a.file) or {}
   local body = a.body or ''
   local replacement = a.replacement or ''
   local selection = selection_text(a, srow, scol, erow, ecol)
@@ -85,7 +88,7 @@ local function to_entry(a)
 
   return {
     -- critic.nvim-compatible fields, all 1-indexed
-    file = session.display_path(a.buf),
+    file = session.display_path(a.buf, a.file),
     lnum = srow and (srow + 1) or 0,
     col = scol and (scol + 1) or 0,
     end_lnum = erow and (erow + 1) or 0,

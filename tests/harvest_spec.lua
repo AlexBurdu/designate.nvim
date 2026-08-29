@@ -254,6 +254,76 @@ check('harvest never modifies the annotated buffer', function()
   eq(vim.api.nvim_buf_get_lines(buf, 0, -1, false), original, 'buffer text')
 end)
 
+-- Buffers that are gone by harvest time ---------------------------------------
+--
+-- A plugin-owned buffer is not a file you keep open. oil.nvim hands you one
+-- listing per directory and cleans up the hidden ones as you navigate away
+-- (`cleanup_delay_ms`), so by the time you harvest, every buffer you annotated
+-- may already be dead. It answers neither its name nor its position, and a
+-- sink handed `[No Name]:0` has been told nothing about where to look — worse,
+-- comments on unrelated directories collapse into a single block under it.
+
+--- A buffer shaped like one oil.nvim owns: `acwrite`, `oil://` name, no target.
+local function oil_fixture(dir, lines)
+  local buf = vim.api.nvim_create_buf(true, false)
+  vim.api.nvim_buf_set_name(buf, 'oil://' .. dir)
+  vim.bo[buf].buftype = 'acwrite'
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  return buf
+end
+
+check('an annotation in a wiped plugin buffer keeps its file and its line', function()
+  session.clear()
+  local buf = oil_fixture('/tmp/listing/', { 'first/', 'second/' })
+  session.add(buf, { 1, 0, 1, 7 }, 'comment', { body = 'a note on the second entry' })
+
+  local before = harvest.entries()[1]
+  eq(before.file, 'oil:///tmp/listing/', 'file while open')
+  eq(before.lnum, 2, 'lnum while open')
+
+  vim.api.nvim_buf_delete(buf, { force = true })
+  local after = harvest.entries()[1]
+  eq(after.file, before.file, 'file survives the wipe')
+  eq(after.lnum, before.lnum, 'lnum survives the wipe')
+  eq(after.end_lnum, before.end_lnum, 'end_lnum survives the wipe')
+  eq(after.col, before.col, 'col survives the wipe')
+  -- A closed buffer is not a lost anchor: the code is exactly where it was.
+  eq(after.orphaned, nil, 'not reported as orphaned')
+  -- Nothing is left to read the range out of, so the text captured at creation
+  -- stands in for it.
+  eq(after.selection, 'second/', 'selection falls back to the anchor text')
+end)
+
+check('wiped buffers stay separate files rather than collapsing into one', function()
+  session.clear()
+  local root = oil_fixture('/tmp/listing/', { 'first/', 'second/' })
+  local nested = oil_fixture('/tmp/listing/first/', { 'inner/' })
+  session.add(root, { 0, 0, 0, 6 }, 'comment', { body = 'note on the outer listing' })
+  session.add(nested, { 0, 0, 0, 6 }, 'comment', { body = 'note on the inner listing' })
+  vim.api.nvim_buf_delete(root, { force = true })
+  vim.api.nvim_buf_delete(nested, { force = true })
+
+  designate.harvest({ sink = 'clipboard' })
+  eq(vim.fn.getreg('+'), table.concat({
+    'oil:///tmp/listing/:1',
+    '  [comment] note on the outer listing',
+    'oil:///tmp/listing/first/:1',
+    '  [comment] note on the inner listing',
+    '',
+  }, '\n'), 'one header per directory')
+end)
+
+check('an annotation orphaned on purpose still harvests as orphaned', function()
+  session.clear()
+  local buf = fixture({ 'local x = 1' }, 'src/main.lua')
+  session.restore(buf, nil, 'comment', { body = 'lost', anchor_text = 'gone' })
+  session.update(session.all()[1].id, { status = 'orphaned' })
+
+  local e = harvest.entries()[1]
+  eq(e.orphaned, true, 'orphaned')
+  eq({ e.lnum, e.col, e.end_lnum, e.end_col }, { 0, 0, 0, 0 }, 'no position to give')
+end)
+
 -- Path style ------------------------------------------------------------------
 --
 -- Whoever reads a harvest usually cannot resolve a cwd-relative path, so the
